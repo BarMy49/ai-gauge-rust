@@ -69,7 +69,7 @@ pub fn open(
     trace: &mut Trace,
 ) -> Result<Option<Child>> {
     #[cfg(windows)]
-    {
+    let opened = {
         use std::os::windows::process::CommandExt;
         // cmd /s /c "<line>" strips exactly the outer quotes, so the program
         // path can hold spaces. `|| pause` keeps a failed sign-in readable.
@@ -81,13 +81,13 @@ pub fn open(
         }
         cmd.creation_flags(0x0000_0010); // CREATE_NEW_CONSOLE
         trace.step(format!("Opening a console window: cmd.exe /d /s /c {line}"));
-        return match cmd.spawn() {
+        match cmd.spawn() {
             Ok(child) => Ok(Some(child)),
-            Err(e) => bail!(tr!("terminal.failed", error = e)),
-        };
-    }
+            Err(e) => Err(anyhow::anyhow!(tr!("terminal.failed", error = e))),
+        }
+    };
     #[cfg(not(windows))]
-    {
+    let opened = (|| {
         let script = format!(
             "{} || {{ echo; printf '%s' {}; read -r _; }}",
             std::iter::once(program.display().to_string())
@@ -165,7 +165,8 @@ pub fn open(
             tried.join(", ")
         ));
         bail!(tr!("terminal.none", command = display(program, args)))
-    }
+    })();
+    opened
 }
 
 /// Runs a command without a window and waits up to `limit`, returning
