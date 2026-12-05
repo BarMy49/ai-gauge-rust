@@ -3,7 +3,7 @@
 Every release on GitHub uses the section for its version from this file as its
 release notes. Add a section here before tagging a new version.
 
-## Unreleased
+## 4.0.2 — 2026-12-05
 
 ### Fixed
 - **Claude stuck on "Dane nieaktualne – odśwież" and Refresh doing nothing.** Two causes:
@@ -46,7 +46,7 @@ release notes. Add a section here before tagging a new version.
   The service page shows what went wrong in plain words; **Show details** shows the full report
   with **Copy details**. Reports also go to `logs/ai-gauge.log` in the data folder (**Open log
   folder**). Tokens, keys and the home folder path are removed from every report.
-  `ai-gauge --check` prints the same report for anything that failed.
+  `ai-gauge --check` prints the same report for anything that failed and writes it to the log.
 - Network errors say whether the server could not be reached, timed out or failed otherwise,
   with the underlying reason. API errors include the server's own message.
 
