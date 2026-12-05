@@ -40,13 +40,13 @@ impl ksni::Tray for LinuxTray {
         let snap = self.engine.snapshot();
         let mut result = vec![
             StandardItem {
-                label: "Pokaż AI Gauge".into(),
+                label: crate::tr!("tray.show"),
                 activate: Box::new(|t: &mut Self| t.engine.request_show()),
                 ..Default::default()
             }
             .into(),
             StandardItem {
-                label: "Odśwież wszystkie".into(),
+                label: crate::tr!("tray.refresh_all"),
                 activate: Box::new(|t: &mut Self| t.engine.refresh_all()),
                 ..Default::default()
             }
@@ -87,7 +87,7 @@ impl ksni::Tray for LinuxTray {
                             .status
                             .get(&s)
                             .cloned()
-                            .unwrap_or_else(|| "Brak danych".into()),
+                            .unwrap_or_else(|| crate::tr!("value.no_data")),
                         enabled: false,
                         ..Default::default()
                     }
@@ -106,7 +106,7 @@ impl ksni::Tray for LinuxTray {
         result.push(ksni::MenuItem::Separator);
         result.push(
             StandardItem {
-                label: "Zamknij aplikację".into(),
+                label: crate::tr!("tray.quit"),
                 activate: Box::new(|t: &mut Self| t.engine.quit()),
                 ..Default::default()
             }

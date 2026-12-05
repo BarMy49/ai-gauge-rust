@@ -1,6 +1,6 @@
 //! Browser is an authentication/data adapter, never the application UI.
 //! Each provider gets a dedicated profile. CDP is bound to loopback only.
-use crate::{model::*, providers};
+use crate::{model::*, providers, tr};
 use anyhow::{anyhow, bail, ensure, Result};
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
@@ -74,16 +74,16 @@ impl BrowserPool {
         }
         result
     }
+    /// True when a browser sign-in was ever set up for `s`.
+    pub fn has_profile(&self, s: Service) -> bool {
+        self.root.join("browser").join(s.id()).exists()
+    }
     pub fn clear(&self, s: Service) -> Result<()> {
         let session = self.session(s);
         let mut session = session.lock().unwrap();
         session.kill();
         if session.root.exists() {
-            fs::remove_dir_all(&session.root).map_err(|_| {
-                anyhow!(
-                    "Nie mozna usunac calego profilu; zamknij okna tej sesji i sprobuj ponownie"
-                )
-            })?;
+            fs::remove_dir_all(&session.root).map_err(|_| anyhow!(tr!("browser.cannot_clear")))?;
         }
         Ok(())
     }
@@ -146,7 +146,7 @@ fn find_browser(choice: &str) -> Result<PathBuf> {
             return Ok(p);
         }
     }
-    bail!("Zainstaluj desktopowy Chrome, Chromium lub Edge do logowania kont subskrypcyjnych")
+    bail!(tr!("browser.missing"))
 }
 struct Session {
     service: Service,
@@ -162,8 +162,7 @@ impl Session {
     fn begin_manual(&mut self, cfg: &ServiceConfig) -> Result<()> {
         ensure!(
             !(self.manual && self.running()),
-            "Osobne okno logowania {} jest już otwarte. Dokończ logowanie i zamknij je.",
-            self.service.name()
+            tr!("browser.already_open", service = self.service.name())
         );
         self.kill();
         let exe = browser_exe(&cfg.browser)?;
@@ -178,7 +177,7 @@ impl Session {
         *self.process.lock().unwrap() = Some(
             command
                 .spawn()
-                .map_err(|_| anyhow!("Nie można otworzyć przeglądarki do logowania"))?,
+                .map_err(|_| anyhow!(tr!("browser.cannot_open")))?,
         );
         self.manual = true;
         self.visible = true;
@@ -202,24 +201,15 @@ impl Session {
     fn wait(&self, d: Duration) -> Result<()> {
         let until = Instant::now() + d;
         while Instant::now() < until {
-            ensure!(
-                !self.stop.load(Ordering::Relaxed),
-                "Aplikacja jest zamykana"
-            );
+            ensure!(!self.stop.load(Ordering::Relaxed), tr!("browser.closing"));
             std::thread::sleep(Duration::from_millis(50))
         }
         Ok(())
     }
     fn ensure(&mut self, visible: bool) -> Result<()> {
-        ensure!(
-            !self.stop.load(Ordering::Relaxed),
-            "Aplikacja jest zamykana"
-        );
+        ensure!(!self.stop.load(Ordering::Relaxed), tr!("browser.closing"));
         if self.manual {
-            ensure!(
-                !self.running(),
-                "Okno logowania jest nadal otwarte. Dokończ logowanie, zamknij to okno i naciśnij Odśwież."
-            );
+            ensure!(!self.running(), tr!("browser.window_open"));
             self.manual = false;
             self.visible = false;
         }
@@ -267,7 +257,7 @@ impl Session {
         }
         *self.process.lock().unwrap() = Some(
             cmd.spawn()
-                .map_err(|_| anyhow!("Nie mozna otworzyc prywatnego profilu przegladarki"))?,
+                .map_err(|_| anyhow!(tr!("browser.cannot_open")))?,
         );
         self.visible = visible;
         for _ in 0..100 {
@@ -287,7 +277,7 @@ impl Session {
             self.wait(Duration::from_millis(100))?;
         }
         self.kill();
-        bail!("Nie mozna polaczyc sie z profilem Chrome/Edge. Zamknij jego poprzednie okna i sprobuj ponownie.")
+        bail!(tr!("browser.cannot_connect"))
     }
     fn local(&self, path: &str, put: bool) -> Result<Value> {
         let c = Client::builder()
@@ -298,20 +288,28 @@ impl Session {
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let response = if put { c.put(url) } else { c.get(url) }
             .send()
-            .map_err(|_| anyhow!("Brak lokalnej sesji przegladarki"))?;
+            .map_err(|_| {
+                anyhow!(tr!(
+                    "browser.technical",
+                    detail = "no local browser session"
+                ))
+            })?;
         ensure!(
             response.status().is_success(),
-            "Blad lokalnej sesji przegladarki"
+            tr!("browser.technical", detail = "local browser session error")
         );
-        response
-            .json()
-            .map_err(|_| anyhow!("Nieznany format sesji przegladarki"))
+        response.json().map_err(|_| {
+            anyhow!(tr!(
+                "browser.technical",
+                detail = "unknown browser session format"
+            ))
+        })
     }
     fn tabs(&self) -> Result<Vec<Value>> {
         Ok(self
             .local("/json/list", false)?
             .as_array()
-            .ok_or_else(|| anyhow!("Brak kart sesji"))?
+            .ok_or_else(|| anyhow!(tr!("browser.technical", detail = "no browser tabs")))?
             .iter()
             .filter(|t| t["type"] == "page")
             .cloned()
@@ -335,9 +333,12 @@ impl Session {
             Some(t) => t,
             None => self.new_tab(self.service.url())?,
         };
-        let ws = tab["webSocketDebuggerUrl"]
-            .as_str()
-            .ok_or_else(|| anyhow!("Brak lokalnego kanalu strony"))?;
+        let ws = tab["webSocketDebuggerUrl"].as_str().ok_or_else(|| {
+            anyhow!(tr!(
+                "browser.technical",
+                detail = "no page debugging channel"
+            ))
+        })?;
         let mut c = Cdp::new(ws, self.port)?;
         let result = (|| {
             for attempt in 0..15 {
@@ -357,10 +358,10 @@ impl Session {
                     );
                     let v = c.eval(&js)?;
                     if v["error"] == "challenge" && attempt >= 5 {
-                        bail!("claude.ai zatrzymał odczyt w tle weryfikacją Cloudflare. Logowanie jest zachowane, ale ten sposób odczytu jest blokowany.")
+                        bail!(tr!("browser.cloudflare"))
                     }
                     if v["error"] == "organization" {
-                        bail!("Wybierz organizacje Claude: wpisz jej UUID w ustawieniach (konto ma kilka organizacji)")
+                        bail!(tr!("browser.pick_org"))
                     }
                     if v.get("error").is_none() {
                         return providers::claude(&v);
@@ -371,11 +372,12 @@ impl Session {
                         let mut rows = vec![];
                         for item in items {
                             let label = item["label"].as_str().unwrap_or("Limit");
-                            let p = percent(
-                                item["percent"]
-                                    .as_f64()
-                                    .ok_or_else(|| anyhow!("Brak procentu na stronie"))?,
-                            )?;
+                            let p = percent(item["percent"].as_f64().ok_or_else(|| {
+                                anyhow!(tr!(
+                                    "browser.technical",
+                                    detail = "no percentage on the page"
+                                ))
+                            })?)?;
                             let mut hasher = DefaultHasher::new();
                             label.hash(&mut hasher);
                             let label = if self.service == Service::Chatgpt {
@@ -383,7 +385,14 @@ impl Session {
                             } else {
                                 label.into()
                             };
-                            rows.push(Metric::new(self.service,format!("web/{:x}",hasher.finish()),label,format!("{p:.0}% wykorzystano"),Some(p),"Odczyt panelu uzycia w prywatnym profilu przegladarki; strona moze opozniac aktualizacje"));
+                            rows.push(Metric::new(
+                                self.service,
+                                format!("web/{:x}", hasher.finish()),
+                                label,
+                                tr!("value.used", p = format!("{p:.0}")),
+                                Some(p),
+                                tr!("browser.source"),
+                            ));
                         }
                         if !rows.is_empty() {
                             return Ok(rows);
@@ -391,7 +400,7 @@ impl Session {
                     }
                 }
             }
-            bail!("Brak licznikow. Zaloguj sie, otworz panel limitow i nacisnij Odswiez. Widok tego konta moze nie udostepniac procentow.")
+            bail!(tr!("browser.no_limits"))
         })();
         if own {
             if let Some(id) = tab["id"].as_str() {
@@ -444,10 +453,17 @@ impl Cdp {
             url.scheme() == "ws"
                 && matches!(url.host_str(), Some("127.0.0.1" | "localhost"))
                 && url.port() == Some(port),
-            "Nieprawidlowy lokalny adres przegladarki"
+            tr!(
+                "browser.technical",
+                detail = "unexpected local browser address"
+            )
         );
-        let (socket, _) = tungstenite::connect(raw)
-            .map_err(|_| anyhow!("Nie mozna otworzyc lokalnego kanalu przegladarki"))?;
+        let (socket, _) = tungstenite::connect(raw).map_err(|_| {
+            anyhow!(tr!(
+                "browser.technical",
+                detail = "cannot open the local browser channel"
+            ))
+        })?;
         if let MaybeTlsStream::Plain(tcp) = socket.get_ref() {
             tcp.set_read_timeout(Some(Duration::from_secs(8)))?;
             tcp.set_write_timeout(Some(Duration::from_secs(4)))?;
@@ -462,22 +478,29 @@ impl Cdp {
                     .to_string()
                     .into(),
             ))
-            .map_err(|_| anyhow!("Zamknieto lokalna sesje przegladarki"))?;
+            .map_err(|_| {
+                anyhow!(tr!(
+                    "browser.technical",
+                    detail = "the local browser session closed"
+                ))
+            })?;
         let until = Instant::now() + Duration::from_secs(10);
         while Instant::now() < until {
-            let msg = self
-                .socket
-                .read()
-                .map_err(|_| anyhow!("Przekroczono czas odczytu przegladarki"))?;
+            let msg = self.socket.read().map_err(|_| {
+                anyhow!(tr!("browser.technical", detail = "browser read timed out"))
+            })?;
             if let Message::Text(text) = msg {
                 let v: Value = serde_json::from_str(&text)?;
                 if v["id"].as_u64() == Some(self.id) {
-                    ensure!(v.get("error").is_none(), "Strona odmowila odczytu licznika");
+                    ensure!(
+                        v.get("error").is_none(),
+                        tr!("browser.technical", detail = "the page refused the read")
+                    );
                     return Ok(v["result"].clone());
                 }
             }
         }
-        bail!("Przekroczono czas odczytu strony")
+        bail!(tr!("browser.technical", detail = "page read timed out"))
     }
     fn eval(&mut self, expression: &str) -> Result<Value> {
         let frame = self.call("Page.getFrameTree", json!({}))?["frameTree"]["frame"]["id"].clone();
@@ -487,10 +510,7 @@ impl Cdp {
         )?["executionContextId"]
             .clone();
         let v=self.call("Runtime.evaluate",json!({"expression":expression,"contextId":context,"returnByValue":true,"awaitPromise":true}))?;
-        ensure!(
-            v.get("exceptionDetails").is_none(),
-            "Widok uzycia zmienil format; wymagane ponowne logowanie lub aktualizacja integracji"
-        );
+        ensure!(v.get("exceptionDetails").is_none(), tr!("browser.changed"));
         Ok(v["result"]["value"].clone())
     }
 }

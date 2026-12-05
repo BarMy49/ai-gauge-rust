@@ -1,6 +1,9 @@
 use crate::{
-    engine::{Engine, Snapshot},
+    diag,
+    engine::{Engine, LoginMethod, Snapshot},
+    i18n,
     model::*,
+    tr,
     tray::Tray,
 };
 use anyhow::Result;
@@ -36,7 +39,8 @@ fn fill_form(app: &MainWindow, engine: &Engine) {
         app.set_edit_org(c.organization.clone().into());
         app.set_edit_currency(if c.currency == "CNY" { 1 } else { 0 });
         app.set_api_service(s.api());
-        app.set_service_help(if s==Service::Chatgpt{"Zaloguj konto ChatGPT w swojej przeglądarce. Poczekamy na potwierdzenie autoryzacji, a następnie pobierzemy dostępne limity Codex na tym koncie.".into()}else{s.help().into()});
+        app.set_service_help(s.help().into());
+        app.set_claude_auto_renew(snap.config.claude_auto_renew);
     }
     render(app, &engine.snapshot());
 }
@@ -96,6 +100,7 @@ fn render(app: &MainWindow, s: &Snapshot) {
                 position: i as i32,
                 visible: !s.config.hidden_services.contains(&service),
                 status: s.status.get(&service).cloned().unwrap_or_default().into(),
+                problem: s.problem.get(&service).copied().unwrap_or(false),
                 name: name(service).into(),
                 value: m
                     .map(|m| {
@@ -116,9 +121,9 @@ fn render(app: &MainWindow, s: &Snapshot) {
                                 format!(
                                     "{} · {}",
                                     if s.config.show_remaining {
-                                        "Pozostało"
+                                        tr!("card.left")
                                     } else {
-                                        "Wykorzystano"
+                                        tr!("card.used")
                                     },
                                     m.label
                                 )
@@ -126,14 +131,14 @@ fn render(app: &MainWindow, s: &Snapshot) {
                                 m.label.clone()
                             }
                         } else {
-                            "Dane nieaktualne".into()
+                            tr!("card.stale")
                         }
                     })
                     .unwrap_or_else(|| {
                         if s.config.services[&service].enabled {
-                            "Oczekiwanie na dane".into()
+                            tr!("card.waiting")
                         } else {
-                            "Połącz konto".into()
+                            tr!("card.connect")
                         }
                     })
                     .into(),
@@ -156,7 +161,7 @@ fn render(app: &MainWindow, s: &Snapshot) {
         || app.get_navigation_titles().row_count() != visible.len() + 1
     {
         app.set_navigation_titles(ModelRc::new(VecModel::from(
-            std::iter::once("Wybierz usługę".into())
+            std::iter::once(tr!("nav.pick_service").into())
                 .chain(visible.iter().map(|t| t.name.clone()))
                 .collect::<Vec<_>>(),
         )));
@@ -170,17 +175,20 @@ fn render(app: &MainWindow, s: &Snapshot) {
     app.set_auth_code(s.auth_code.clone().into());
     app.set_auth_url(s.auth_url.clone().into());
     app.set_auth_busy(s.auth_busy);
+    app.set_auth_command(s.auth_command.clone().into());
     if let Some(service) = current(app) {
         app.set_page_title(name(service).into());
         app.set_service_status(s.status.get(&service).cloned().unwrap_or_default().into());
         app.set_service_busy(s.busy.contains(&service));
+        app.set_service_problem(s.problem.get(&service).copied().unwrap_or(false));
+        app.set_service_report(s.report.get(&service).cloned().unwrap_or_default().into());
         app.set_page_subtitle(
-            match service {
-                Service::Chatgpt => "Limity Codex powiązane z kontem ChatGPT",
-                Service::Deepseek => "Saldo i środki na koncie API",
-                Service::Openai | Service::Anthropic => "Koszty organizacji i własny budżet",
-                _ => "Limity konta i dostępne środki",
-            }
+            tr!(match service {
+                Service::Chatgpt => "page.chatgpt",
+                Service::Deepseek => "page.deepseek",
+                Service::Openai | Service::Anthropic => "page.api",
+                _ => "page.claude",
+            })
             .into(),
         );
         app.set_account_label(
@@ -201,7 +209,7 @@ fn render(app: &MainWindow, s: &Snapshot) {
                 value: m.display_value(s.config.remaining()).into(),
                 percentage: m.percentage_label(s.config.remaining()).into(),
                 reset: m.reset.clone().into(),
-                source: m.error.as_deref().unwrap_or(&m.source).into(),
+                source: m.source.clone().into(),
                 progress: (m.display_percent(s.config.remaining()).unwrap_or(0.) / 100.) as f32,
                 known: m.percent.is_some(),
                 current: m.current(s.config.interval),
@@ -210,16 +218,39 @@ fn render(app: &MainWindow, s: &Snapshot) {
             .collect::<Vec<_>>();
         app.set_quotas(ModelRc::new(VecModel::from(rows)));
     } else {
-        app.set_page_title("Przegląd".into());
-        app.set_page_subtitle("Twoje usługi. Wszystkie limity pod ręką.".into());
+        app.set_page_title(tr!("nav.overview").into());
+        app.set_page_subtitle(tr!("overview.subtitle").into());
     }
 }
 fn update_layout(app: &MainWindow) {
     let width = app.window().size().width as f32 / app.window().scale_factor();
     app.set_wide(width >= 832. * app.get_text_scale() as f32 / 100.);
 }
+/// Language choices: "follow the system" first, then every language file.
+fn language_choices() -> Vec<(String, String)> {
+    std::iter::once((String::new(), tr!("settings.language_system")))
+        .chain(i18n::languages())
+        .collect()
+}
+fn fill_languages(app: &MainWindow, saved: &str) {
+    let choices = language_choices();
+    app.set_languages(ModelRc::new(VecModel::from(
+        choices
+            .iter()
+            .map(|(_, n)| n.into())
+            .collect::<Vec<slint::SharedString>>(),
+    )));
+    app.set_language_index(choices.iter().position(|(c, _)| c == saved).unwrap_or(0) as i32);
+}
 pub fn run(engine: Engine, hidden: bool) -> Result<()> {
     let app = MainWindow::new()?;
+    {
+        let l = app.global::<L>();
+        l.on_tr(|k| i18n::t(&k).into());
+        l.on_tr1(|k, a| i18n::tf(&k, &[("a", a.into())]).into());
+        l.on_tr2(|k, a, b| i18n::tf(&k, &[("a", a.into()), ("b", b.into())]).into());
+    }
+    fill_languages(&app, &engine.snapshot().config.language);
     let tray = Rc::new(RefCell::new(Tray::start(engine.clone())));
     let available = tray.borrow().available;
     let s = engine.snapshot();
@@ -317,16 +348,76 @@ pub fn run(engine: Engine, hidden: bool) -> Result<()> {
     });
     let e = engine.clone();
     let w = app.as_weak();
-    app.on_login_requested(move |device| {
+    app.on_login_requested(move |method| {
         if let Some(a) = w.upgrade() {
             if let Some(s) = current(&a) {
                 a.set_edit_enabled(true);
+                let method = match method.as_str() {
+                    "device" => LoginMethod::Device,
+                    "browser" => LoginMethod::Browser,
+                    _ => LoginMethod::Cli,
+                };
                 let mut c = config(&a, &e, s);
-                c.device_login = device;
-                e.login_config(s, c);
+                c.device_login = method == LoginMethod::Device;
+                e.login_config(s, c, method);
             }
         }
     });
+    let e = engine.clone();
+    let w = app.as_weak();
+    app.on_refresh_service_requested(move || {
+        if let Some(a) = w.upgrade() {
+            match current(&a) {
+                Some(s) => e.refresh(s),
+                None => e.refresh_all(),
+            }
+        }
+    });
+    let e = engine.clone();
+    let w = app.as_weak();
+    app.on_language_requested(move |index| {
+        let code = language_choices()
+            .get(index.max(0) as usize)
+            .map(|(c, _)| c.clone())
+            .unwrap_or_default();
+        e.language(&code);
+        if let Some(a) = w.upgrade() {
+            let l = a.global::<L>();
+            l.set_version(l.get_version() + 1);
+            fill_languages(&a, &code);
+            fill_form(&a, &e);
+        }
+    });
+    let e = engine.clone();
+    app.on_auto_renew_toggled(move |on| e.claude_auto_renew(on));
+    let e = engine.clone();
+    app.on_open_logs_requested(move || {
+        let dir = diag::log_dir(&e.data_dir());
+        let _ = std::fs::create_dir_all(&dir);
+        if let Err(err) = open::that(&dir) {
+            e.message(tr!(
+                "details.open_failed",
+                path = dir.display(),
+                error = err
+            ));
+        }
+    });
+    let e = engine.clone();
+    app.on_open_languages_requested(move || {
+        let result = i18n::prepare_folder(&e.data_dir()).and_then(|dir| {
+            open::that(&dir)
+                .map_err(|err| std::io::Error::other(format!("{}: {err}", dir.display())))
+        });
+        if let Err(err) = result {
+            e.message(tr!(
+                "details.open_failed",
+                path = e.data_dir().join("locales").display(),
+                error = err
+            ));
+        }
+    });
+    let e = engine.clone();
+    app.on_copied(move || e.message(tr!("details.copied")));
     let e = engine.clone();
     let w = app.as_weak();
     app.on_logout_requested(move || {
@@ -360,7 +451,7 @@ pub fn run(engine: Engine, hidden: bool) -> Result<()> {
                     a.get_edit_show_remaining(),
                     a.get_edit_show_api_remaining(),
                 ),
-                Err(_) => e.message("Wpisz poprawną liczbę sekund (60–3600)"),
+                Err(_) => e.message(tr!("settings.bad_interval")),
             }
         }
     });
@@ -372,9 +463,7 @@ pub fn run(engine: Engine, hidden: bool) -> Result<()> {
                 let _ = a.hide();
             }
         } else {
-            e.message(
-                "Brak obsługi tray. W GNOME włącz rozszerzenie AppIndicator/KStatusNotifierItem.",
-            );
+            e.message(tr!("tray.unavailable"));
         }
     });
     let e = engine.clone();
@@ -393,9 +482,7 @@ pub fn run(engine: Engine, hidden: bool) -> Result<()> {
         if available {
             slint::CloseRequestResponse::HideWindow
         } else {
-            e.message(
-                "Nie można schować okna bez obsługi tray. Użyj Zamknij aplikację, aby zakończyć.",
-            );
+            e.message(tr!("tray.cannot_hide"));
             slint::CloseRequestResponse::KeepWindowShown
         }
     });
@@ -453,6 +540,7 @@ pub fn run(engine: Engine, hidden: bool) -> Result<()> {
                 app.set_page("service".into());
                 fill_form(&app, &engine);
                 app.set_settings_open(args.iter().any(|v| v == "--account-settings"));
+                app.set_details_open(args.iter().any(|v| v == "--details"));
             } else {
                 app.set_page(view.into());
             }

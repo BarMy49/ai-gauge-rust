@@ -132,13 +132,13 @@ impl NativeTray {
         let mut items = vec![];
         let mut sub = vec![];
         for (text, a) in [
-            ("Pokaż AI Gauge", Action::Show),
-            ("Odśwież wszystkie", Action::Refresh),
+            (crate::tr!("tray.show"), Action::Show),
+            (crate::tr!("tray.refresh_all"), Action::Refresh),
         ] {
             let mut i = Default::default();
             nwg::MenuItem::builder()
                 .parent(&root)
-                .text(text)
+                .text(&text)
                 .build(&mut i)?;
             items.push((i, a));
         }
@@ -160,8 +160,9 @@ impl NativeTray {
                     .text(
                         s.status
                             .get(&service)
-                            .map(String::as_str)
-                            .unwrap_or("Brak danych"),
+                            .cloned()
+                            .unwrap_or_else(|| crate::tr!("value.no_data"))
+                            .as_str(),
                     )
                     .build(&mut i)?;
                 i.set_enabled(false);
@@ -186,7 +187,7 @@ impl NativeTray {
         let mut i = Default::default();
         nwg::MenuItem::builder()
             .parent(&root)
-            .text("Zamknij aplikację")
+            .text(&crate::tr!("tray.quit"))
             .build(&mut i)?;
         items.push((i, Action::Quit));
         Ok(Popup {
