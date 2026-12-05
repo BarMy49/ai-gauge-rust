@@ -1,5 +1,6 @@
 //! Obtain the official, checksummed OpenAI account helper when no CLI is installed.
 //! This runs only after an explicit sign-in action, never on background refresh.
+use crate::tr;
 use anyhow::{anyhow, ensure, Context, Result};
 use reqwest::blocking::Client;
 use serde::{Deserialize, Serialize};
@@ -67,12 +68,19 @@ pub fn resolve(
     } else {
         "codex-app-server"
     });
+    // The installed Codex CLI comes first: it is the person's own harness,
+    // updated by them, and shares its sign-in with the terminal.
+    if let Some(path) = crate::terminal::find_cli("codex") {
+        return Ok(Program {
+            path,
+            standalone: false,
+        });
+    }
     if file.is_file() {
         let receipt: Receipt = serde_json::from_slice(
-            &fs::read(dir.join("receipt.json"))
-                .context("Nie można zweryfikować modułu logowania")?,
+            &fs::read(dir.join("receipt.json")).context(tr!("helper.unverified"))?,
         )?;
-        ensure!(file_hash(&file)?==receipt.sha256,"Moduł logowania jest uszkodzony. Usuń katalog auth-client z danych aplikacji i połącz konto ponownie.");
+        ensure!(file_hash(&file)? == receipt.sha256, tr!("helper.damaged"));
         // A helper for another CPU (e.g. x86_64 on an arm64 PC) cannot run;
         // skip it so the right one is downloaded at the next sign-in.
         if Some(receipt_asset(&receipt)) == current_asset() {
@@ -82,14 +90,8 @@ pub fn resolve(
             });
         }
     }
-    if let Ok(path) = which::which("codex") {
-        return Ok(Program {
-            path,
-            standalone: false,
-        });
-    }
-    ensure!(download,"Połącz konto ChatGPT. Moduł logowania zostanie przygotowany automatycznie przy pierwszym połączeniu.");
-    progress("Przygotowywanie oficjalnego modułu logowania OpenAI…".into());
+    ensure!(download, tr!("helper.connect_first"));
+    progress(tr!("helper.preparing"));
     fs::create_dir_all(&dir)?;
     #[cfg(unix)]
     {
@@ -102,69 +104,70 @@ pub fn resolve(
         .user_agent(concat!("AI-Gauge/", env!("CARGO_PKG_VERSION")))
         .redirect(reqwest::redirect::Policy::limited(5))
         .build()?;
-    let release:Value=client.get("https://api.github.com/repos/openai/codex/releases/latest").send().map_err(|_|anyhow!("Nie można pobrać modułu logowania z GitHub. Sprawdź połączenie lub zainstaluj oficjalny Codex CLI."))?.error_for_status().map_err(|_|anyhow!("GitHub nie udostępnił modułu logowania. Spróbuj ponownie później."))?.json()?;
-    let asset_name = current_asset().ok_or_else(|| {
-        anyhow!(
-            "Brak oficjalnego modułu dla tego procesora. Zainstaluj Codex CLI i spróbuj ponownie."
-        )
-    })?;
-    let asset=release["assets"].as_array().and_then(|a|a.iter().find(|a|a["name"]==asset_name)).ok_or_else(||anyhow!("Brak oficjalnego modułu dla tego systemu. Zainstaluj Codex CLI i spróbuj ponownie."))?;
+    let release: Value = client
+        .get("https://api.github.com/repos/openai/codex/releases/latest")
+        .send()
+        .map_err(|e| anyhow!(tr!("helper.github_unreachable", error = e)))?
+        .error_for_status()
+        .map_err(|e| anyhow!(tr!("helper.github_refused", error = e)))?
+        .json()?;
+    let asset_name = current_asset().ok_or_else(|| anyhow!(tr!("helper.no_build")))?;
+    let asset = release["assets"]
+        .as_array()
+        .and_then(|a| a.iter().find(|a| a["name"] == asset_name))
+        .ok_or_else(|| anyhow!(tr!("helper.no_build")))?;
     let raw = asset["browser_download_url"]
         .as_str()
-        .ok_or_else(|| anyhow!("Brak adresu pobierania"))?;
+        .ok_or_else(|| anyhow!(tr!("helper.bad_release")))?;
     validate_download_url(raw)?;
     let digest = asset["digest"]
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or_else(|| {
-            anyhow!("Wydanie nie zawiera sumy SHA-256. Pobieranie zostało zatrzymane.")
-        })?;
+        .ok_or_else(|| anyhow!(tr!("helper.no_checksum")))?;
     let mut response = client
         .get(raw)
         .send()
-        .map_err(|_| anyhow!("Pobieranie modułu logowania nie powiodło się"))?
+        .map_err(|e| anyhow!(tr!("helper.download_failed", error = e)))?
         .error_for_status()
-        .map_err(|_| anyhow!("Serwer odmówił pobrania modułu logowania"))?;
+        .map_err(|e| anyhow!(tr!("helper.download_failed", error = e)))?;
     let total = response
         .content_length()
         .or_else(|| asset["size"].as_u64())
         .unwrap_or(0);
-    ensure!(
-        total <= MAX_ARCHIVE,
-        "Moduł logowania przekracza dopuszczalny rozmiar"
-    );
+    ensure!(total <= MAX_ARCHIVE, tr!("helper.too_big"));
     let mut archive = tempfile::NamedTempFile::new_in(&dir)?;
     let mut hash = Sha256::new();
     let mut count = 0;
     let mut last_mb = u64::MAX;
     let mut buffer = vec![0; 256 * 1024];
     loop {
-        ensure!(!cancel.load(Ordering::Relaxed), "Anulowano logowanie");
+        ensure!(!cancel.load(Ordering::Relaxed), tr!("login.cancelled"));
         let n = response
             .read(&mut buffer)
-            .map_err(|_| anyhow!("Przerwano pobieranie modułu logowania. Spróbuj ponownie."))?;
+            .map_err(|e| anyhow!(tr!("helper.download_failed", error = e)))?;
         if n == 0 {
             break;
         }
         count += n as u64;
-        ensure!(count <= MAX_ARCHIVE, "Moduł przekroczył limit rozmiaru");
+        ensure!(count <= MAX_ARCHIVE, tr!("helper.too_big"));
         hash.update(&buffer[..n]);
         archive.write_all(&buffer[..n])?;
         let mb = count / (1024 * 1024);
         if mb != last_mb {
             last_mb = mb;
-            progress(format!(
-                "Pobieranie modułu logowania: {mb} / {} MB",
-                total / (1024 * 1024)
+            progress(tr!(
+                "helper.downloading",
+                done = mb,
+                total = total / (1024 * 1024)
             ));
         }
     }
     ensure!(
         format!("{:x}", hash.finalize()).eq_ignore_ascii_case(digest),
-        "Suma kontrolna modułu logowania nie zgadza się. Plik nie został uruchomiony."
+        tr!("helper.checksum_mismatch")
     );
-    progress("Sprawdzanie i przygotowywanie logowania…".into());
+    progress(tr!("helper.unpacking"));
     archive.flush()?;
     let mut binary = tempfile::NamedTempFile::new_in(&dir)?;
     if cfg!(windows) {
@@ -177,13 +180,13 @@ pub fn resolve(
                 .and_then(|p| p.file_name().map(|s| s.to_string_lossy().into_owned()))
                 .unwrap_or_default();
             if name.starts_with("codex-app-server") && name.ends_with(".exe") {
-                ensure!(entry.size() <= MAX_BINARY, "Plik modułu jest za duży");
+                ensure!(entry.size() <= MAX_BINARY, tr!("helper.too_big"));
                 copy_bounded(&mut entry, binary.as_file_mut())?;
                 found = true;
                 break;
             }
         }
-        ensure!(found, "Archiwum nie zawiera oficjalnego programu logowania");
+        ensure!(found, tr!("helper.bad_archive"));
     } else {
         let reader = flate2::read::GzDecoder::new(fs::File::open(archive.path())?);
         let mut tar = tar::Archive::new(reader);
@@ -196,15 +199,15 @@ pub fn resolve(
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_default();
             if entry.header().entry_type().is_file() && name.starts_with("codex-app-server") {
-                ensure!(entry.size() <= MAX_BINARY, "Plik modułu jest za duży");
+                ensure!(entry.size() <= MAX_BINARY, tr!("helper.too_big"));
                 copy_bounded(&mut entry, binary.as_file_mut())?;
                 found = true;
                 break;
             }
         }
-        ensure!(found, "Archiwum nie zawiera oficjalnego programu logowania");
+        ensure!(found, tr!("helper.bad_archive"));
     }
-    ensure!(!cancel.load(Ordering::Relaxed), "Anulowano logowanie");
+    ensure!(!cancel.load(Ordering::Relaxed), tr!("login.cancelled"));
     binary.flush()?;
     let binary_hash = file_hash(binary.path())?;
     #[cfg(unix)]
@@ -216,7 +219,7 @@ pub fn resolve(
     }
     binary
         .persist(&file)
-        .map_err(|_| anyhow!("Nie można zapisać modułu logowania"))?;
+        .map_err(|e| anyhow!(tr!("helper.save_failed", error = e)))?;
     fs::write(
         dir.join("receipt.json"),
         serde_json::to_vec(&Receipt {
@@ -234,7 +237,7 @@ fn copy_bounded(reader: &mut impl Read, writer: &mut impl Write) -> Result<()> {
     let copied = std::io::copy(&mut reader.take(MAX_BINARY + 1), writer)?;
     ensure!(
         copied > 0 && copied <= MAX_BINARY,
-        "Nieprawidłowy rozmiar programu logowania"
+        tr!("helper.bad_archive")
     );
     Ok(())
 }
@@ -259,7 +262,7 @@ fn validate_download_url(raw: &str) -> Result<()> {
             && u.path().starts_with("/openai/codex/releases/download/")
             && u.username().is_empty()
             && u.password().is_none(),
-        "Nieprawidłowe źródło modułu logowania"
+        tr!("helper.bad_source")
     );
     Ok(())
 }

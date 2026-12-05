@@ -1,6 +1,18 @@
-﻿import { LineEdit, ComboBox, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
+import { LineEdit, TextEdit, ComboBox, ScrollView, Palette, AboutSlint } from "std-widgets.slint";
 
-export struct ServiceTile { id:string, name:string, value:string, detail:string, status:string, progress:float, known:bool, online:bool, visible:bool, position:int }
+// Interface text comes from the JSON language files through Rust. `version`
+// changes when the language does, so every text bound through `t` updates.
+export global L {
+    in property<int> version;
+    pure callback tr(string) -> string;
+    pure callback tr1(string, string) -> string;
+    pure callback tr2(string, string, string) -> string;
+    public pure function t(key: string) -> string { return self.version >= 0 ? self.tr(key) : ""; }
+    public pure function f(key: string, a: string) -> string { return self.version >= 0 ? self.tr1(key, a) : ""; }
+    public pure function f2(key: string, a: string, b: string) -> string { return self.version >= 0 ? self.tr2(key, a, b) : ""; }
+}
+
+export struct ServiceTile { id:string, name:string, value:string, detail:string, status:string, problem:bool, progress:float, known:bool, online:bool, visible:bool, position:int }
 export struct QuotaItem { id:string, title:string, value:string, percentage:string, reset:string, source:string, progress:float, known:bool, current:bool, pinned:bool }
 
 // Design tokens. Colors follow the app icon (mint on deep navy) and switch with the theme.
@@ -207,7 +219,7 @@ component Meter inherits Rectangle {
     in property<bool> known;
     height:8px; background:T.track; border-radius:4px;
     accessible-role:progress-indicator;
-    accessible-value: known ? round(value*100)+"%" : "Brak danych";
+    accessible-value: known ? round(value*100)+"%" : L.t("value.no_data");
     Rectangle {
         x:0px; y:0px; height:parent.height; border-radius:4px;
         width: root.known ? max(parent.height, parent.width*clamp(root.value,0,1)) : 0px;
@@ -272,10 +284,10 @@ component ServiceCard inherits Card {
                         Rectangle { width:8px; height:8px; border-radius:4px;
                             background: root.item.online ? T.success : root.item.known ? T.warning : T.line-strong; }
                     }
-                    Hint { text: root.item.status!="" ? root.item.status : root.item.online ? "Aktualne" : "Brak danych"; horizontal-stretch:1; }
+                    Hint { text: root.item.status!="" ? root.item.status : root.item.online ? L.t("card.current") : L.t("value.no_data"); horizontal-stretch:1; max-height:self.preferred-height; color: root.item.problem ? T.warning : T.muted; }
                 }
             }
-            Btn { text:"Otwórz"; kind:"ghost"; small:true; icon-after:true; icon:@image-url("../assets/icons/chevron.svg"); label:"Otwórz "+root.item.name; clicked => { root.activate(); } }
+            Btn { text:L.t("card.open"); kind:"ghost"; small:true; icon-after:true; icon:@image-url("../assets/icons/chevron.svg"); label:L.f("card.open_named", root.item.name); clicked => { root.activate(); } }
         }
     }
 }
@@ -286,11 +298,11 @@ component QuotaCard inherits Card {
     VerticalLayout { padding:20px; spacing:12px;
         HorizontalLayout { spacing:12px;
             Heading { text:root.item.title; horizontal-stretch:1; min-width:0px; }
-            if root.item.pinned: VerticalLayout { alignment:start; Chip { text:"Na ikonie tray"; tone:T.accent-text; } }
+            if root.item.pinned: VerticalLayout { alignment:start; Chip { text:L.t("quota.on_tray"); tone:T.accent-text; } }
         }
         Text { text:root.item.value; color:T.text; font-size:1.75rem; font-weight:700; wrap:word-wrap; }
         if root.item.percentage!="" && root.item.percentage!=root.item.value: Body { text:root.item.percentage; color:T.muted; }
-        if !root.item.current: Text { text:"Dane nieaktualne — odśwież, aby sprawdzić limit."; color:T.warning; font-size:0.875rem; font-weight:600; wrap:word-wrap; }
+        if !root.item.current: Text { text:L.t("quota.stale"); color:T.warning; font-size:0.875rem; font-weight:600; wrap:word-wrap; }
         Meter { value:root.item.progress; known:root.item.known && root.item.current; }
         HorizontalLayout { spacing:12px;
             VerticalLayout { spacing:2px; alignment:center; horizontal-stretch:1; min-width:0px;
@@ -298,7 +310,7 @@ component QuotaCard inherits Card {
                 if root.item.source!="": Hint { text:root.item.source; }
             }
             VerticalLayout { alignment:end;
-                Btn { text:root.item.pinned ? "Na ikonie tray" : "Pokaż na ikonie"; kind:root.item.pinned ? "soft" : "secondary"; small:true; enabled:root.item.known; clicked => { root.pin(); } }
+                Btn { text:root.item.pinned ? L.t("quota.on_tray") : L.t("quota.pin"); kind:root.item.pinned ? "soft" : "secondary"; small:true; enabled:root.item.known; clicked => { root.pin(); } }
             }
         }
     }
@@ -319,7 +331,7 @@ component CustomizeRow inherits Card {
     border-color: focus.has-focus ? T.accent : T.line;
     border-width: focus.has-focus ? 2px : 1px;
     accessible-role:list-item;
-    accessible-label:item.name+", pozycja "+(item.position+1)+" z "+root.count;
+    accessible-label:item.name+", "+L.f2("customize.position", item.position+1, root.count);
     changed focus-id => { if root.focus-id==root.item.id { focus.focus(); } }
     changed focus-generation => { if root.focus-id==root.item.id { focus.focus(); } }
     init => { if root.focus-id==root.item.id { focus.focus(); } }
@@ -344,21 +356,21 @@ component CustomizeRow inherits Card {
             VerticalLayout { alignment:center; Avatar { service:root.item.id; } }
             VerticalLayout { alignment:center; spacing:2px; horizontal-stretch:1; min-width:0px;
                 Heading { text:root.item.name; wrap:no-wrap; overflow:elide; }
-                Hint { text: drag.pressed ? "Upuść na pozycji "+(root.target+1) : "Pozycja "+(root.item.position+1)+" z "+root.count; color: drag.pressed ? T.accent-text : T.muted; }
+                Hint { text: drag.pressed ? L.f("customize.drop_at", root.target+1) : L.f2("customize.position", root.item.position+1, root.count); color: drag.pressed ? T.accent-text : T.muted; }
             }
             if !root.compact: HorizontalLayout { spacing:12px; horizontal-stretch:0;
-                VerticalLayout { alignment:center; Hint { text:"Widoczna"; } }
-                VerticalLayout { alignment:center; Toggle { label:"Pokaż w przeglądzie i na liście usług"; checked:root.item.visible; toggled => { root.visibility(self.checked); } } }
+                VerticalLayout { alignment:center; Hint { text:L.t("customize.visible"); } }
+                VerticalLayout { alignment:center; Toggle { label:L.t("customize.toggle_label"); checked:root.item.visible; toggled => { root.visibility(self.checked); } } }
                 Rectangle { width:4px; }
-                VerticalLayout { alignment:center; Btn { icon-only:true; small:true; kind:"secondary"; label:"Przenieś w górę"; icon:@image-url("../assets/icons/up.svg"); enabled:root.item.position>0; clicked => { root.move(root.item.position - 1); } } }
-                VerticalLayout { alignment:center; Btn { icon-only:true; small:true; kind:"secondary"; label:"Przenieś w dół"; icon:@image-url("../assets/icons/down.svg"); enabled:root.item.position<root.count - 1; clicked => { root.move(root.item.position+1); } } }
+                VerticalLayout { alignment:center; Btn { icon-only:true; small:true; kind:"secondary"; label:L.t("customize.up"); icon:@image-url("../assets/icons/up.svg"); enabled:root.item.position>0; clicked => { root.move(root.item.position - 1); } } }
+                VerticalLayout { alignment:center; Btn { icon-only:true; small:true; kind:"secondary"; label:L.t("customize.down"); icon:@image-url("../assets/icons/down.svg"); enabled:root.item.position<root.count - 1; clicked => { root.move(root.item.position+1); } } }
             }
         }
         if root.compact: HorizontalLayout { spacing:12px;
-            VerticalLayout { alignment:center; Toggle { label:"Pokaż w przeglądzie i na liście usług"; checked:root.item.visible; toggled => { root.visibility(self.checked); } } }
-            VerticalLayout { alignment:center; horizontal-stretch:1; Hint { text:"Widoczna"; } }
-            Btn { icon-only:true; small:true; kind:"secondary"; label:"Przenieś w górę"; icon:@image-url("../assets/icons/up.svg"); enabled:root.item.position>0; clicked => { root.move(root.item.position - 1); } }
-            Btn { icon-only:true; small:true; kind:"secondary"; label:"Przenieś w dół"; icon:@image-url("../assets/icons/down.svg"); enabled:root.item.position<root.count - 1; clicked => { root.move(root.item.position+1); } }
+            VerticalLayout { alignment:center; Toggle { label:L.t("customize.toggle_label"); checked:root.item.visible; toggled => { root.visibility(self.checked); } } }
+            VerticalLayout { alignment:center; horizontal-stretch:1; Hint { text:L.t("customize.visible"); } }
+            Btn { icon-only:true; small:true; kind:"secondary"; label:L.t("customize.up"); icon:@image-url("../assets/icons/up.svg"); enabled:root.item.position>0; clicked => { root.move(root.item.position - 1); } }
+            Btn { icon-only:true; small:true; kind:"secondary"; label:L.t("customize.down"); icon:@image-url("../assets/icons/down.svg"); enabled:root.item.position<root.count - 1; clicked => { root.move(root.item.position+1); } }
         }
     }
 }
@@ -417,6 +429,13 @@ export component MainWindow inherits Window {
     in property<string> auth-code;
     in property<string> auth-url;
     in property<bool> auth-busy;
+    in property<string> auth-command;
+    in property<string> service-report;
+    in property<bool> service-problem;
+    in-out property<bool> details-open;
+    in property<[string]> languages;
+    in-out property<int> language-index;
+    in-out property<bool> claude-auto-renew:true;
     in property<bool> service-busy;
     in-out property<bool> edit-enabled;
     in-out property<string> edit-key;
@@ -436,7 +455,8 @@ export component MainWindow inherits Window {
     callback move-requested(string,int);
     callback reset-layout-requested();
     callback appearance-requested();
-    callback save-requested(); callback login-requested(bool); callback logout-requested(); callback delete-key-requested();
+    callback save-requested(); callback login-requested(string); callback refresh-service-requested();
+    callback language-requested(int); callback auto-renew-toggled(bool); callback open-logs-requested(); callback open-languages-requested(); callback copied(); callback logout-requested(); callback delete-key-requested();
     callback refresh-requested(); callback pin-requested(string); callback general-save-requested(); callback hide-requested(); callback quit-requested();
     callback open-auth-requested(); callback cancel-auth-requested();
     in property<bool> wide:true;
@@ -449,16 +469,16 @@ export component MainWindow inherits Window {
 
     private property<int> cols: root.wide && sv.visible-width >= 44rem ? 2 : 1;
     private property<string> heading:
-        root.page=="overview" ? "Przegląd" : root.page=="settings" ? "Ustawienia" :
-        root.page=="customize" ? "Dostosuj usługi" : root.page=="about" ? "O aplikacji" : root.page-title;
+        root.page=="overview" ? L.t("nav.overview") : root.page=="settings" ? L.t("nav.settings") :
+        root.page=="customize" ? L.t("nav.customize") : root.page=="about" ? L.t("nav.about") : root.page-title;
     private property<string> subheading:
-        root.page=="overview" ? "Twoje limity i środki w jednym miejscu." :
-        root.page=="customize" ? "Przeciągnij uchwyt lub użyj strzałek. Kolejność i widoczność są wspólne dla przeglądu i listy usług." :
-        root.page=="settings" ? "Wygląd, czytelność i praca w tle." :
-        root.page=="service" ? root.page-subtitle : "Natywny monitor limitów i środków usług AI.";
+        root.page=="overview" ? L.t("overview.subtitle") :
+        root.page=="customize" ? L.t("customize.subtitle") :
+        root.page=="settings" ? L.t("settings.subtitle") :
+        root.page=="service" ? root.page-subtitle : L.t("about.subtitle");
 
     function open-service(id:string) {
-        root.selected-service=id; root.page="service"; root.settings-open=false; root.service-changed(id);
+        root.selected-service=id; root.page="service"; root.settings-open=false; root.details-open=false; root.service-changed(id);
     }
 
     Rectangle { width:parent.width; height:parent.height;
@@ -473,9 +493,9 @@ export component MainWindow inherits Window {
                         Text { text:"v" + root.app-version; color:T.muted; font-size:0.75rem; }
                     }
                 }
-                NavItem { text:"Przegląd"; icon:@image-url("../assets/icons/grid.svg"); selected:root.page=="overview"; clicked => { root.page="overview"; } }
+                NavItem { text:L.t("nav.overview"); icon:@image-url("../assets/icons/grid.svg"); selected:root.page=="overview"; clicked => { root.page="overview"; } }
                 HorizontalLayout { padding-left:10px; padding-top:18px;
-                    Text { text:"USŁUGI"; color:T.muted; font-size:0.75rem; font-weight:600; letter-spacing:0.6px; accessible-role:none; }
+                    Text { text:L.t("nav.services"); color:T.muted; font-size:0.75rem; font-weight:600; letter-spacing:0.6px; accessible-role:none; }
                 }
                 Rectangle { height:4px; }
                 ScrollView { vertical-stretch:1;
@@ -487,10 +507,10 @@ export component MainWindow inherits Window {
                 }
                 Rule {}
                 Rectangle { height:6px; }
-                NavItem { text:"Dostosuj usługi"; icon:@image-url("../assets/icons/list.svg"); selected:root.page=="customize"; clicked => { root.page="customize"; } }
-                NavItem { text:"Ustawienia"; icon:@image-url("../assets/icons/sliders.svg"); selected:root.page=="settings"; clicked => { root.page="settings"; } }
-                NavItem { text:"O aplikacji"; icon:@image-url("../assets/icons/info.svg"); selected:root.page=="about"; clicked => { root.page="about"; } }
-                NavItem { text:"Schowaj do tray"; icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
+                NavItem { text:L.t("nav.customize"); icon:@image-url("../assets/icons/list.svg"); selected:root.page=="customize"; clicked => { root.page="customize"; } }
+                NavItem { text:L.t("nav.settings"); icon:@image-url("../assets/icons/sliders.svg"); selected:root.page=="settings"; clicked => { root.page="settings"; } }
+                NavItem { text:L.t("nav.about"); icon:@image-url("../assets/icons/info.svg"); selected:root.page=="about"; clicked => { root.page="about"; } }
+                NavItem { text:L.t("nav.hide"); icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
             }
         }
         VerticalLayout { spacing:0;
@@ -498,10 +518,10 @@ export component MainWindow inherits Window {
                 Rectangle { y:parent.height - 1px; height:1px; background:T.line; }
                 FlexboxLayout { padding:10px; cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
                     Image { source:@image-url("../assets/ai-gauge.svg"); width:1.75rem; height:1.75rem; }
-                    Btn { text:"Przegląd"; small:true; kind:root.page=="overview" ? "soft" : "ghost"; clicked => { root.page="overview"; } }
+                    Btn { text:L.t("nav.overview"); small:true; kind:root.page=="overview" ? "soft" : "ghost"; clicked => { root.page="overview"; } }
                     ComboBox { model:root.navigation-titles; current-index<=>root.navigation-index; selected(i) => { root.navigation-changed(self.current-index); } }
-                    Btn { text:"Ustawienia"; small:true; kind:root.page=="settings" ? "soft" : "ghost"; clicked => { root.page="settings"; } }
-                    Btn { icon-only:true; small:true; kind:"ghost"; label:"Schowaj do tray"; icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
+                    Btn { text:L.t("nav.settings"); small:true; kind:root.page=="settings" ? "soft" : "ghost"; clicked => { root.page="settings"; } }
+                    Btn { icon-only:true; small:true; kind:"ghost"; label:L.t("nav.hide"); icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
                 }
             }
             sv := ScrollView { vertical-stretch:1; accessible-role:main;
@@ -514,22 +534,26 @@ export component MainWindow inherits Window {
                             Hint { text:root.subheading; font-size:0.9375rem; }
                         }
                         if root.page=="overview": VerticalLayout { alignment:center;
-                            Btn { text:"Odśwież"; icon:@image-url("../assets/icons/refresh.svg"); clicked => { root.refresh-requested(); } }
+                            Btn { text:L.t("action.refresh"); icon:@image-url("../assets/icons/refresh.svg"); clicked => { root.refresh-requested(); } }
                         }
                         if root.page=="service": VerticalLayout { alignment:center;
-                            Btn { text:"Odśwież"; icon:@image-url("../assets/icons/refresh.svg"); enabled:!root.service-busy; clicked => { root.refresh-requested(); } }
+                            Btn { text: root.service-busy ? L.t("action.refreshing") : L.t("action.refresh"); icon:@image-url("../assets/icons/refresh.svg"); enabled:!root.service-busy; clicked => { root.refresh-service-requested(); } }
                         }
                     }
 
                     if root.auth-busy: Rectangle { vertical-stretch:0;
                         background:T.accent-soft; border-radius:T.radius; border-width:1px; border-color:T.accent.with-alpha(0.5);
                         VerticalLayout { padding:20px; spacing:12px;
-                            Heading { text:"Logowanie w toku"; }
+                            Heading { text:L.t("login.in_progress"); }
                             Body { text:root.auth-message; accessible-live-region:polite; }
                             if root.auth-code!="": LineEdit { text:root.auth-code; read-only:true; font-size:1.25rem; }
+                            if root.auth-command!="": VerticalLayout { spacing:4px;
+                                Hint { text:L.t("login.command_hint"); }
+                                LineEdit { text:root.auth-command; read-only:true; }
+                            }
                             FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
-                                Btn { text:"Otwórz stronę logowania"; kind:"primary"; enabled:root.auth-url!=""; clicked => { root.open-auth-requested(); } }
-                                Btn { text:"Anuluj"; clicked => { root.cancel-auth-requested(); } }
+                                if root.auth-url!="": Btn { text:L.t("login.open_page"); kind:"primary"; clicked => { root.open-auth-requested(); } }
+                                Btn { text:L.t("action.cancel"); clicked => { root.cancel-auth-requested(); } }
                             }
                         }
                     }
@@ -542,23 +566,23 @@ export component MainWindow inherits Window {
                                 activate => { root.open-service(self.item.id); } }
                             if root.cols==2 && r*2+1 >= root.services.length: Rectangle { horizontal-stretch:1; min-width:14rem; preferred-width:0px; }
                         }
-                        if root.services.length==0: Section { title:"Wszystkie usługi są ukryte"; subtitle:"Wybierz usługi, które chcesz widzieć. Ukryte usługi nadal mogą być monitorowane.";
-                            HorizontalLayout { alignment:start; Btn { text:"Wybierz usługi"; kind:"primary"; clicked => { root.page="customize"; } } }
+                        if root.services.length==0: Section { title:L.t("overview.all_hidden"); subtitle:L.t("overview.all_hidden_hint");
+                            HorizontalLayout { alignment:start; Btn { text:L.t("overview.pick_services"); kind:"primary"; clicked => { root.page="customize"; } } }
                         }
                         if root.services.length>0: HorizontalLayout { alignment:start;
-                            Btn { text:"Dostosuj usługi"; kind:"ghost"; small:true; icon:@image-url("../assets/icons/list.svg"); clicked => { root.page="customize"; } }
+                            Btn { text:L.t("nav.customize"); kind:"ghost"; small:true; icon:@image-url("../assets/icons/list.svg"); clicked => { root.page="customize"; } }
                         }
                     }
 
                     if root.page=="customize": VerticalLayout { spacing:12px;
-                        Hint { text:"Zmiany zapisują się automatycznie. Ukrywanie nie wyłącza monitorowania ani licznika na ikonie tray."; }
+                        Hint { text:L.t("customize.hint"); }
                         for item in root.all-services: CustomizeRow { item:item; count:root.all-services.length; compact:!root.wide;
                             focus-id:root.move-focus-id; focus-generation:root.move-focus-generation;
                             visibility(v) => { root.visibility-requested(item.id,v); }
                             move(p) => { root.move-focus-id=item.id; root.move-requested(item.id,p); }
                         }
                         HorizontalLayout { alignment:start; padding-top:4px;
-                            Btn { text:"Przywróć domyślny układ"; kind:"ghost"; clicked => { root.reset-layout-requested(); } }
+                            Btn { text:L.t("customize.reset"); kind:"ghost"; clicked => { root.reset-layout-requested(); } }
                         }
                     }
 
@@ -566,14 +590,35 @@ export component MainWindow inherits Window {
                         HorizontalLayout { alignment:start;
                             Rectangle { background:T.track; border-radius:10px; vertical-stretch:0;
                                 HorizontalLayout { padding:3px; spacing:2px;
-                                    Btn { text:"Limity"; small:true; kind:!root.settings-open ? "seg-on" : "seg-off"; clicked => { root.settings-open=false; } }
-                                    Btn { text:"Konto i ustawienia"; small:true; kind:root.settings-open ? "seg-on" : "seg-off"; clicked => { root.settings-open=true; } }
+                                    Btn { text:L.t("service.tab_limits"); small:true; kind:!root.settings-open ? "seg-on" : "seg-off"; clicked => { root.settings-open=false; } }
+                                    Btn { text:L.t("service.tab_account"); small:true; kind:root.settings-open ? "seg-on" : "seg-off"; clicked => { root.settings-open=true; } }
                                 }
                             }
                         }
                         if root.account-label!="" || root.service-status!="": HorizontalLayout { spacing:10px;
                             if root.account-label!="": VerticalLayout { alignment:center; Chip { text:root.account-label; tone:T.accent-text; dot:false; } }
-                            Hint { text:root.service-status; accessible-live-region:polite; horizontal-stretch:1; vertical-alignment:center; }
+                            Hint { text:root.service-status; accessible-live-region:polite; horizontal-stretch:1; vertical-alignment:center;
+                                color: root.service-problem ? T.warning : T.muted; font-weight: root.service-problem ? 600 : 400; }
+                        }
+                        if root.service-report!="": Card {
+                            VerticalLayout { padding:16px; spacing:10px;
+                                HorizontalLayout { spacing:8px;
+                                    VerticalLayout { alignment:center; horizontal-stretch:1; min-width:0px; spacing:2px;
+                                        Label { text: root.service-problem ? L.t("details.title_problem") : L.t("details.title"); }
+                                        Hint { text:L.t("details.hint"); }
+                                    }
+                                    VerticalLayout { alignment:center;
+                                        Btn { text: root.details-open ? L.t("details.hide") : L.t("details.show"); small:true; kind:"ghost"; clicked => { root.details-open = !root.details-open; } }
+                                    }
+                                }
+                                if root.details-open: VerticalLayout { spacing:10px;
+                                    report := TextEdit { text:root.service-report; read-only:true; wrap:word-wrap; min-height:12rem; font-size:0.8125rem; }
+                                    FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
+                                        Btn { text:L.t("details.copy"); kind:"primary"; small:true; clicked => { report.select-all(); report.copy(); report.clear-selection(); root.copied(); } }
+                                        Btn { text:L.t("details.open_logs"); small:true; clicked => { root.open-logs-requested(); } }
+                                    }
+                                }
+                            }
                         }
                         if !root.settings-open: VerticalLayout { spacing:16px;
                             for r in ceil(root.quotas.length / root.cols): HorizontalLayout { spacing:16px;
@@ -581,63 +626,80 @@ export component MainWindow inherits Window {
                                 if root.cols==2 && r*2+1 < root.quotas.length: QuotaCard { item:root.quotas[r*2+1]; horizontal-stretch:1; min-width:14rem; preferred-width:0px; pin => { root.pin-requested(self.item.id); } }
                                 if root.cols==2 && r*2+1 >= root.quotas.length: Rectangle { horizontal-stretch:1; min-width:14rem; preferred-width:0px; }
                             }
-                            if root.quotas.length==0: Section { title:"Brak odczytanych limitów";
-                                subtitle: root.api-service ? "Dodaj klucz API i włącz monitorowanie usługi." : "Połącz konto, aby sprawdzić dostępne limity.";
-                                HorizontalLayout { alignment:start; Btn { text:"Otwórz ustawienia konta"; kind:"primary"; clicked => { root.settings-open=true; } } }
+                            if root.quotas.length==0: Section { title:L.t("service.no_limits");
+                                subtitle: root.api-service ? L.t("service.no_limits_api") : L.t("service.no_limits_account");
+                                HorizontalLayout { alignment:start; Btn { text:L.t("service.open_account"); kind:"primary"; clicked => { root.settings-open=true; } } }
                             }
                         }
                         if root.settings-open: VerticalLayout { spacing:16px;
-                            Section { title:"Połączenie z usługą"; subtitle:root.service-help;
-                                ToggleRow { text:"Monitoruj tę usługę"; checked<=>root.edit-enabled; }
-                                if root.selected-service=="claude": VerticalLayout { spacing:6px;
-                                    Label { text:"Przeglądarka do logowania"; }
-                                    ComboBox { model:["Automatycznie","Google Chrome","Microsoft Edge"]; current-index<=>root.edit-browser; enabled:!root.service-busy; }
-                                    Hint { text:"Używana tylko bez Claude Code. Logowanie odbywa się w osobnym zwykłym profilu. Aplikacja nie kopiuje danych z Twojej codziennej przeglądarki."; }
-                                }
+                            Section { title:L.t("service.connection"); subtitle:root.service-help;
+                                ToggleRow { text:L.t("service.monitor"); checked<=>root.edit-enabled; }
+                                if root.selected-service=="claude": ToggleRow { text:L.t("claude.auto_renew"); hint:L.t("claude.auto_renew_hint");
+                                    checked<=>root.claude-auto-renew; toggled => { root.auto-renew-toggled(root.claude-auto-renew); } }
                                 if root.api-service: VerticalLayout { spacing:6px;
-                                    Label { text:"Klucz API"; }
-                                    LineEdit { text<=>root.edit-key; input-type:password; placeholder-text:"Puste pole zachowuje zapisany klucz"; }
+                                    Label { text:L.t("service.api_key"); }
+                                    LineEdit { text<=>root.edit-key; input-type:password; placeholder-text:L.t("service.api_key_placeholder"); }
                                 }
-                                if root.api-service: ToggleRow { text:"Zapisz klucz w systemowym magazynie"; checked<=>root.edit-remember; }
+                                if root.api-service: ToggleRow { text:L.t("service.remember_key"); checked<=>root.edit-remember; }
                                 if root.api-service: VerticalLayout { spacing:6px;
-                                    Label { text:root.selected-service=="deepseek" ? "Kwota odniesienia" : "Miesięczny budżet USD"; }
+                                    Label { text:root.selected-service=="deepseek" ? L.t("service.reference_amount") : L.t("service.monthly_budget"); }
                                     HorizontalLayout { spacing:8px;
                                         LineEdit { text<=>root.edit-budget; horizontal-stretch:1; }
                                         if root.selected-service=="deepseek": ComboBox { model:["USD","CNY"]; current-index<=>root.edit-currency; width:7rem; }
                                     }
                                 }
-                                if root.selected-service=="claude": VerticalLayout { spacing:6px;
-                                    Label { text:"Organizacja (UUID, opcjonalnie)"; }
+                                FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
+                                    if root.selected-service=="claude": Btn { text:L.t("login.with_claude_code"); kind:"primary"; enabled:!root.auth-busy && !root.service-busy; clicked => { root.login-requested("cli"); } }
+                                    if root.selected-service=="chatgpt": Btn { text:L.t("login.with_codex"); kind:"primary"; enabled:!root.auth-busy && !root.service-busy; clicked => { root.login-requested("cli"); } }
+                                    if root.selected-service=="chatgpt": Btn { text:L.t("login.with_code"); enabled:!root.auth-busy && !root.service-busy; clicked => { root.login-requested("device"); } }
+                                    Btn { text:L.t("service.save"); kind:root.api-service ? "primary" : "secondary"; enabled:!root.service-busy; clicked => { root.save-requested(); } }
+                                }
+                                if !root.api-service: Hint { text: root.selected-service=="claude" ? L.t("login.claude_hint") : L.t("login.codex_hint"); }
+                            }
+                            if root.selected-service=="claude": Section { title:L.t("browser.section"); subtitle:L.t("browser.section_hint");
+                                VerticalLayout { spacing:6px;
+                                    Label { text:L.t("browser.choice"); }
+                                    ComboBox { model:[L.t("browser.auto"),"Google Chrome","Microsoft Edge"]; current-index<=>root.edit-browser; enabled:!root.service-busy; }
+                                }
+                                VerticalLayout { spacing:6px;
+                                    Label { text:L.t("service.organization"); }
                                     LineEdit { text<=>root.edit-org; }
                                 }
-                                FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
-                                    if !root.api-service: Btn { text:root.selected-service=="chatgpt" ? "Zaloguj się z ChatGPT" : "Zaloguj w przeglądarce"; kind:"primary"; enabled:!root.auth-busy && !root.service-busy; clicked => { root.login-requested(false); } }
-                                    if root.selected-service=="chatgpt": Btn { text:"Zaloguj kodem"; enabled:!root.auth-busy; clicked => { root.login-requested(true); } }
-                                    Btn { text:"Zapisz ustawienia"; kind:root.api-service ? "primary" : "secondary"; enabled:!root.service-busy; clicked => { root.save-requested(); } }
+                                HorizontalLayout { alignment:start;
+                                    Btn { text:L.t("login.with_browser"); enabled:!root.auth-busy && !root.service-busy; clicked => { root.login-requested("browser"); } }
                                 }
                             }
-                            Section { title: root.api-service ? "Zapisany klucz" : "Konto";
-                                subtitle: root.api-service ? "Usuwa klucz z systemowego magazynu na tym komputerze." : "Wylogowanie usuwa zapisane logowanie tej usługi z aplikacji.";
+                            Section { title: root.api-service ? L.t("service.saved_key") : L.t("service.account");
+                                subtitle: root.api-service ? L.t("service.delete_key_hint") :
+                                    root.selected-service=="claude" ? L.t("logout.claude_hint") : L.t("logout.codex_hint");
                                 HorizontalLayout { alignment:start;
-                                    if root.api-service: Btn { text:"Usuń zapisany klucz"; kind:"danger"; clicked => { root.delete-key-requested(); } }
-                                    if !root.api-service: Btn { text:"Wyloguj konto"; kind:"danger"; enabled:!root.auth-busy && !root.service-busy; clicked => { root.logout-requested(); } }
+                                    if root.api-service: Btn { text:L.t("service.delete_key"); kind:"danger"; clicked => { root.delete-key-requested(); } }
+                                    if !root.api-service: Btn { text:L.t("logout.button"); kind:"danger"; enabled:!root.auth-busy && !root.service-busy; clicked => { root.logout-requested(); } }
                                 }
                             }
                         }
                     }
 
                     if root.page=="settings": VerticalLayout { spacing:16px;
-                        Section { title:"Wygląd i czytelność"; subtitle:"Zmiany wyglądu zapisują się automatycznie.";
-                            SettingRow { text:"Motyw"; stacked:!root.wide;
+                        Section { title:L.t("settings.appearance"); subtitle:L.t("settings.appearance_hint");
+                            SettingRow { text:L.t("settings.language"); hint:L.t("settings.language_hint"); stacked:!root.wide;
+                                FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
+                                    ComboBox { model:root.languages; current-index<=>root.language-index; min-width:12rem;
+                                        selected(v) => { root.language-requested(self.current-index); } }
+                                    Btn { text:L.t("settings.language_folder"); small:true; kind:"ghost"; clicked => { root.open-languages-requested(); } }
+                                }
+                            }
+                            Rule {}
+                            SettingRow { text:L.t("settings.theme"); stacked:!root.wide;
                                 HorizontalLayout { alignment:start; Rectangle { background:T.track; border-radius:10px; vertical-stretch:0;
                                     HorizontalLayout { padding:3px; spacing:2px;
-                                        for t[i] in ["Systemowy","Jasny","Ciemny"]: Btn { text:t; small:true; kind:root.appearance==i ? "seg-on" : "seg-off";
+                                        for t[i] in [L.t("settings.theme_system"),L.t("settings.theme_light"),L.t("settings.theme_dark")]: Btn { text:t; small:true; kind:root.appearance==i ? "seg-on" : "seg-off";
                                             clicked => { root.appearance=i; root.appearance-requested(); } }
                                     }
                                 } }
                             }
                             Rule {}
-                            SettingRow { text:"Rozmiar tekstu"; stacked:!root.wide;
+                            SettingRow { text:L.t("settings.text_size"); stacked:!root.wide;
                                 HorizontalLayout { alignment:start; Rectangle { background:T.track; border-radius:10px; vertical-stretch:0;
                                     HorizontalLayout { padding:3px; spacing:2px;
                                         for s in [100,125,150,200]: Btn { text:s+"%"; small:true; kind:root.text-scale==s ? "seg-on" : "seg-off";
@@ -646,31 +708,32 @@ export component MainWindow inherits Window {
                                 } }
                             }
                             Rule {}
-                            SettingRow { text:"Kolejność i widoczność usług"; hint:"Ukryj usługi albo zmień ich kolejność."; stacked:!root.wide;
-                                HorizontalLayout { alignment:start; Btn { text:"Dostosuj usługi"; icon:@image-url("../assets/icons/list.svg"); clicked => { root.page="customize"; } } }
+                            SettingRow { text:L.t("settings.order"); hint:L.t("settings.order_hint"); stacked:!root.wide;
+                                HorizontalLayout { alignment:start; Btn { text:L.t("nav.customize"); icon:@image-url("../assets/icons/list.svg"); clicked => { root.page="customize"; } } }
                             }
                         }
-                        Section { title:"Limity i praca w tle"; subtitle:"Te opcje zapisuje przycisk na dole sekcji.";
-                            ToggleRow { text:"Pokaż pozostały limit zamiast wykorzystanego"; checked<=>root.edit-show-remaining;
-                                hint:"Dotyczy ChatGPT/Codex i Claude. Procenty własnych budżetów API i salda mają osobną opcję poniżej."; }
+                        Section { title:L.t("settings.limits"); subtitle:L.t("settings.limits_hint");
+                            ToggleRow { text:L.t("settings.show_remaining"); checked<=>root.edit-show-remaining;
+                                hint:L.t("settings.show_remaining_hint"); }
                             Rule {}
-                            ToggleRow { text:"Pokaż, ile procent kwoty odniesienia pozostało w API rozliczanych w walucie"; checked<=>root.edit-show-api-remaining;
-                                hint:"Dotyczy salda DeepSeek oraz budżetów OpenAI API i Anthropic API. Kwota w walucie się nie zmienia, zmienia się tylko procent."; }
+                            ToggleRow { text:L.t("settings.show_api_remaining"); checked<=>root.edit-show-api-remaining;
+                                hint:L.t("settings.show_api_remaining_hint"); }
                             Rule {}
-                            SettingRow { text:"Odświeżanie co (sekundy)"; hint:"Od 60 do 3600 sekund."; stacked:!root.wide; 
+                            SettingRow { text:L.t("settings.interval"); hint:L.t("settings.interval_hint"); stacked:!root.wide; 
                                 HorizontalLayout { alignment:start; LineEdit { text<=>root.interval-text; horizontal-alignment:right; width:8rem; } }
                             }
                             Rule {}
-                            ToggleRow { text:"Uruchamiaj aplikację schowaną do tray"; checked<=>root.edit-hidden; }
+                            ToggleRow { text:L.t("settings.start_hidden"); checked<=>root.edit-hidden; }
                             HorizontalLayout { alignment:start; padding-top:4px;
-                                Btn { text:"Zapisz opcje aplikacji"; kind:"primary"; clicked => { root.general-save-requested(); } }
+                                Btn { text:L.t("settings.save_general"); kind:"primary"; clicked => { root.general-save-requested(); } }
                             }
                         }
-                        Section { title:"Aplikacja";
+                        Section { title:L.t("settings.app");
                             FlexboxLayout { cross-axis-alignment:center; flex-wrap:wrap; spacing:8px;
-                                Btn { text:"O aplikacji"; icon:@image-url("../assets/icons/info.svg"); clicked => { root.page="about"; } }
-                                Btn { text:"Schowaj do tray"; icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
-                                Btn { text:"Zamknij aplikację"; kind:"danger"; icon:@image-url("../assets/icons/power.svg"); clicked => { root.quit-requested(); } }
+                                Btn { text:L.t("nav.about"); icon:@image-url("../assets/icons/info.svg"); clicked => { root.page="about"; } }
+                                Btn { text:L.t("details.open_logs"); clicked => { root.open-logs-requested(); } }
+                                Btn { text:L.t("nav.hide"); icon:@image-url("../assets/icons/tray.svg"); clicked => { root.hide-requested(); } }
+                                Btn { text:L.t("tray.quit"); kind:"danger"; icon:@image-url("../assets/icons/power.svg"); clicked => { root.quit-requested(); } }
                             }
                         }
                     }
@@ -683,16 +746,16 @@ export component MainWindow inherits Window {
                                     VerticalLayout { alignment:center; spacing:6px; horizontal-stretch:1;
                                         Text { text:"AI Gauge"; color:T.text; font-size:1.5rem; font-weight:700; }
                                         HorizontalLayout { alignment:start; spacing:8px;
-                                            Chip { text:"Wersja " + root.app-version; tone:T.accent-text; dot:false; }
-                                            Chip { text:"Licencja MIT"; dot:false; }
+                                            Chip { text:L.f("about.version", root.app-version); tone:T.accent-text; dot:false; }
+                                            Chip { text:L.t("about.license"); dot:false; }
                                         }
                                     }
                                 }
-                                Body { text:"Limity i środki usług AI w jednym miejscu: ChatGPT / Codex, Claude Code, OpenAI API, Anthropic API i DeepSeek. Działa w tle i pokazuje wybrany limit na ikonie tray."; color:T.muted; }
+                                Body { text:L.t("about.description"); color:T.muted; }
                                 Rule {}
                                 HorizontalLayout { spacing:16px;
                                     VerticalLayout { alignment:center; horizontal-stretch:1;
-                                        Hint { text:"Natywna aplikacja napisana w Rust z interfejsem Slint."; }
+                                        Hint { text:L.t("about.built_with"); }
                                     }
                                     AboutSlint { width:180px; height:100px; }
                                 }

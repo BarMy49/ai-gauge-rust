@@ -187,6 +187,7 @@ dependencies = [
  "sha2",
  "slint",
  "slint-build",
+ "sys-locale",
  "tar",
  "tempfile",
  "tungstenite",

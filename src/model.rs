@@ -1,3 +1,4 @@
+use crate::tr;
 use anyhow::{bail, ensure, Result};
 use chrono::{DateTime, Utc};
 use rust_decimal::Decimal;
@@ -62,13 +63,29 @@ impl Service {
             _ => "",
         }
     }
-    pub fn help(self) -> &'static str {
-        match self {
-        Self::Chatgpt=>"Odczyt przez oficjalny Codex CLI (zainstaluj codex i zaloguj się: codex login, albo użyj przycisku logowania). Dotyczy limitów Codex na tym koncie, nie wszystkich rozmów ChatGPT.",
-        Self::Openai=>"Wymagany klucz ADMIN organizacji. Pokazuje koszt calej organizacji od poczatku miesiaca UTC. Procent jest liczony wzgledem Twojego budzetu; to nie saldo przedplaty ani RPM/TPM.",
-        Self::Deepseek=>"Zwykly klucz API. Pokazuje rzeczywiste saldo USD/CNY. Kwota odniesienia sluzy do obliczenia procentu zuzycia; po doladowaniu mozesz ja zmienic.",
-        Self::Claude=>"Najpewniej działa przez Claude Code: jeśli jest zalogowany na tym komputerze (claude, potem /login), limity odczytamy z jego oficjalnego logowania. Bez Claude Code zaloguj się w osobnym zwykłym oknie Chrome lub Edge, zamknij je i naciśnij Odśwież. Odczyt sesji i tygodnia z panelu Usage. Integracja korzysta z wewnetrznego interfejsu strony i moze wymagac aktualizacji.",
-        Self::Anthropic=>"Wymagany klucz ADMIN. Pokazuje koszt organizacji od poczatku miesiaca UTC, takze Claude Code rozliczane tym API. Budzet jest Twoim progiem; nie odczytujemy salda przedplaty.",
+    pub fn help(self) -> String {
+        tr!(match self {
+            Self::Chatgpt => "help.chatgpt",
+            Self::Openai => "help.openai",
+            Self::Deepseek => "help.deepseek",
+            Self::Claude => "help.claude",
+            Self::Anthropic => "help.anthropic",
+        })
+    }
+}
+
+/// What one read produced: the limits and, when something is not right
+/// (an old reading, a server asking us to wait), a line saying so.
+#[derive(Clone, Debug, Default)]
+pub struct Reading {
+    pub metrics: Vec<Metric>,
+    pub note: Option<String>,
+}
+impl From<Vec<Metric>> for Reading {
+    fn from(metrics: Vec<Metric>) -> Self {
+        Self {
+            metrics,
+            note: None,
         }
     }
 }
@@ -112,6 +129,10 @@ pub struct Config {
     pub show_api_remaining: bool,
     pub selected: String,
     pub services: BTreeMap<Service, ServiceConfig>,
+    /// Interface language code; empty follows the operating system.
+    pub language: String,
+    /// Run Claude Code in the background to renew its sign-in when it expired.
+    pub claude_auto_renew: bool,
 }
 impl Default for Config {
     fn default() -> Self {
@@ -125,6 +146,8 @@ impl Default for Config {
             show_remaining: false,
             show_api_remaining: false,
             selected: String::new(),
+            language: String::new(),
+            claude_auto_renew: true,
             services: Service::ALL
                 .into_iter()
                 .map(|s| {
@@ -189,11 +212,11 @@ impl Config {
             }
             ensure!(
                 decimal(&c.budget)? >= Decimal::ZERO,
-                "Budzet nie moze byc ujemny"
+                tr!("settings.negative_budget")
             );
             ensure!(
                 matches!(c.currency.as_str(), "USD" | "CNY"),
-                "Nieprawidlowa waluta"
+                tr!("settings.bad_currency")
             );
         }
         Ok(())
@@ -290,14 +313,11 @@ impl Metric {
         let show_remaining = show_remaining.into();
         self.display_percent(show_remaining)
             .map(|p| {
-                format!(
-                    "{p:.0}% {}",
-                    if self.shows_remaining(show_remaining) {
-                        "pozostało"
-                    } else {
-                        "wykorzystano"
-                    }
-                )
+                if self.shows_remaining(show_remaining) {
+                    tr!("value.left", p = format!("{p:.0}"))
+                } else {
+                    tr!("value.used", p = format!("{p:.0}"))
+                }
             })
             .unwrap_or_default()
     }
@@ -322,16 +342,15 @@ impl Metric {
             value,
             p,
             if self.current(interval) {
-                ""
+                String::new()
             } else {
-                " [nieaktualne]"
+                format!(" [{}]", tr!("value.stale_tag"))
             }
         )
     }
 }
 pub fn decimal(s: &str) -> Result<Decimal> {
-    Decimal::from_str(s.trim())
-        .map_err(|_| anyhow::anyhow!("Nieprawidlowa kwota: wpisz liczbe z kropka dziesietna"))
+    Decimal::from_str(s.trim()).map_err(|_| anyhow::anyhow!(tr!("settings.bad_amount")))
 }
 pub fn ratio(a: Decimal, b: Decimal) -> Option<f64> {
     if b <= Decimal::ZERO {
@@ -342,35 +361,36 @@ pub fn ratio(a: Decimal, b: Decimal) -> Option<f64> {
 pub fn percent(v: f64) -> Result<f64> {
     ensure!(
         v.is_finite() && (0.0..=100.0).contains(&v),
-        "Nieprawidlowy procent uslugi"
+        tr!("api.bad_percent")
     );
     Ok(v)
 }
 pub fn cost_metric(s: Service, cost: Decimal, budget: Decimal) -> Result<Metric> {
-    ensure!(cost >= Decimal::ZERO, "Nieprawidlowy koszt");
+    ensure!(cost >= Decimal::ZERO, tr!("api.bad_format"));
     let mut m = Metric::new(
         s,
         "month",
-        "Koszt miesiaca UTC",
+        tr!("cost.label"),
         format!("{cost:.2} USD"),
         ratio(cost, budget),
-        "Raport organizacji; mozliwe opoznienie. Procent wlasnego budzetu, nie saldo przedplaty.",
+        tr!("cost.source"),
     );
     if budget > Decimal::ZERO {
-        m.reset = format!(
-            "Budzet {budget:.2} USD; pozostalo {:.2} USD",
-            (budget - cost).max(Decimal::ZERO)
+        m.reset = tr!(
+            "cost.budget",
+            budget = format!("{budget:.2}"),
+            left = format!("{:.2}", (budget - cost).max(Decimal::ZERO))
         );
     }
     Ok(m)
 }
 pub fn validate_key(s: &str) -> Result<()> {
     if s.is_empty() {
-        bail!("Wpisz klucz API w ustawieniach")
+        bail!(tr!("settings.no_key"))
     }
     ensure!(
         s.bytes().all(|b| (33..=126).contains(&b)),
-        "Klucz zawiera spacje lub niedozwolone znaki"
+        tr!("settings.bad_key")
     );
     Ok(())
 }
@@ -428,8 +448,14 @@ mod tests {
                 assert_eq!(m.display_percent(true), Some(remaining));
                 assert_eq!(m.display_percent(false), Some(used));
                 assert_eq!(m.percent, Some(used));
-                assert_eq!(m.display_value(true), format!("{remaining:.0}% pozostało"));
-                assert_eq!(m.display_value(false), format!("{used:.0}% wykorzystano"));
+                assert_eq!(
+                    m.display_value(true),
+                    tr!("value.left", p = format!("{remaining:.0}"))
+                );
+                assert_eq!(
+                    m.display_value(false),
+                    tr!("value.used", p = format!("{used:.0}"))
+                );
                 assert!(m.line(300, true).contains(&m.display_value(true)));
             }
             let unknown = Metric::new(service, "credits", "Kredyty", "12.50", None, "fixture");
@@ -465,11 +491,15 @@ mod tests {
             for (used, left) in [(0., 100.), (30., 70.), (100., 0.), (125., 0.)] {
                 let m = Metric::new(service, "b", "Saldo", "7.00 USD", Some(used), "fixture");
                 assert_eq!(m.display_percent(api), Some(left));
-                assert_eq!(m.percentage_label(api), format!("{left:.0}% pozostało"));
+                assert_eq!(
+                    m.percentage_label(api),
+                    tr!("value.left", p = format!("{left:.0}"))
+                );
                 assert_eq!(m.display_value(api), "7.00 USD");
-                assert!(m
-                    .line(300, api)
-                    .contains(&format!("({left:.0}% pozostało)")));
+                assert!(m.line(300, api).contains(&format!(
+                    "({})",
+                    tr!("value.left", p = format!("{left:.0}"))
+                )));
             }
         }
         // The two preferences are independent.

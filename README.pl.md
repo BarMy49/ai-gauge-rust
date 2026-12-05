@@ -76,12 +76,21 @@ Liczniki subskrypcji są odczytywane przez oficjalne narzędzia wiersza poleceń
 
 | Licznik | Narzędzie | Jednorazowe logowanie |
 |---|---|---|
-| ChatGPT / Codex | [Codex CLI](https://github.com/openai/codex) (`codex` w `PATH`) | `codex login` (lub przycisk logowania w aplikacji) |
-| Claude Code / Claude | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude`, potem `/login` |
+| ChatGPT / Codex | [Codex CLI](https://github.com/openai/codex) (`codex` w `PATH`) | `codex login` lub **Zaloguj przez Codex** w aplikacji |
+| Claude Code / Claude | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login` lub **Zaloguj przez Claude Code** w aplikacji |
 
-AI Gauge tylko odczytuje te logowania (`~/.codex`, `~/.claude/.credentials.json`) i nigdy ich nie zmienia. Gdy logowanie Claude Code wygaśnie,
-uruchom na chwilę `claude` i odśwież. Bez Claude Code aplikacja używa
-logowania w przeglądarce, a claude.ai obecnie blokuje takie odczyty w tle.
+Przyciski logowania otwierają okno terminala z tym poleceniem, a aplikacja sama zauważa
+nowe logowanie. AI Gauge odczytuje te logowania (`~/.codex`, `~/.claude/.credentials.json`)
+i nigdy nie zapisuje pliku Claude Code. Token Claude Code wygasa kilka godzin po ostatnim
+użyciu Claude Code; przy włączonej opcji **Automatycznie odnawiaj logowanie Claude Code**
+aplikacja uruchamia wtedy raz w tle `claude -p` (bez ustawień, narzędzi i MCP), żeby Claude
+Code sam odnowił logowanie. Wysyła to jedną bardzo krótką wiadomość do Claude Haiku.
+Gdy coś nie działa, strona usługi mówi co i dlaczego, a **Pokaż szczegóły** pokazuje
+wszystkie kroki do skopiowania do zgłoszenia błędu (także w `logs/ai-gauge.log`).
+
+Aplikacja jest po angielsku i po polsku (domyślnie język systemu, zmiana w **Ustawieniach**).
+Teksty są w plikach JSON w `locales/`. Nowy język: **Otwórz folder języków**, skopiuj
+`en.json.template` np. do `de.json`, przetłumacz wartości i uruchom aplikację ponownie.
 
 Test wszystkich liczników z terminala: `ai-gauge --check`. Każda usługa jest odświeżana
 raz, a wynik lub błąd trafia na ekran (bez kluczy i tokenów).

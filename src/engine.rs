@@ -1,5 +1,9 @@
-use crate::{browser::BrowserPool, claude_code, codex, model::*, providers, store::Store};
-use anyhow::{ensure, Result};
+use crate::{
+    browser::BrowserPool, claude_code, codex, diag, diag::Trace, model::*, providers, store::Store,
+    tr,
+};
+use anyhow::{anyhow, ensure, Result};
+use chrono::Local;
 use std::{
     collections::{BTreeMap, HashSet},
     sync::{
@@ -9,17 +13,39 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// How the person wants to sign in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LoginMethod {
+    /// The official CLI in a terminal (`claude auth login`, `codex login`).
+    Cli,
+    /// The CLI with a one-time code (`codex login --device-auth`).
+    Device,
+    /// Claude only: the older separate browser window.
+    Browser,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Job {
+    Refresh { manual: bool },
+    Login(LoginMethod),
+    Logout,
+}
+
 #[derive(Clone)]
 pub struct Snapshot {
     pub busy: HashSet<Service>,
     pub auth_message: String,
     pub auth_url: String,
     pub auth_code: String,
+    pub auth_command: String,
     pub account_label: String,
     pub auth_busy: bool,
     pub config: Config,
     pub metrics: Vec<Metric>,
     pub status: BTreeMap<Service, String>,
+    /// True when the status line describes something that went wrong.
+    pub problem: BTreeMap<Service, bool>,
+    /// Technical details of the last read or sign-in, for bug reports.
+    pub report: BTreeMap<Service, String>,
     pub message: String,
     pub revision: u64,
 }
@@ -27,12 +53,17 @@ struct Data {
     auth_message: String,
     auth_url: String,
     auth_code: String,
+    auth_command: String,
+    auth_service: Option<Service>,
     account_label: String,
     auth_busy: bool,
     config: Config,
     metrics: BTreeMap<String, Metric>,
     status: BTreeMap<Service, String>,
+    problem: BTreeMap<Service, bool>,
+    report: BTreeMap<Service, String>,
     busy: HashSet<Service>,
+    busy_since: BTreeMap<Service, chrono::DateTime<Local>>,
     last: BTreeMap<Service, Instant>,
     generation: BTreeMap<Service, u64>,
     message: String,
@@ -50,7 +81,6 @@ struct Inner {
 #[derive(Clone)]
 pub struct Engine(Arc<Inner>);
 impl Engine {
-    #[cfg(windows)]
     pub fn data_dir(&self) -> std::path::PathBuf {
         self.0.store.root.clone()
     }
@@ -70,85 +100,80 @@ impl Engine {
             auth_message: String::new(),
             auth_url: String::new(),
             auth_code: String::new(),
+            auth_command: String::new(),
+            auth_service: None,
             account_label: String::new(),
             auth_busy: false,
             config,
             metrics: BTreeMap::new(),
             status: Service::ALL
                 .into_iter()
-                .map(|s| (s, "Nie skonfigurowano".into()))
+                .map(|s| (s, tr!("status.not_set_up")))
                 .collect(),
+            problem: BTreeMap::new(),
+            report: BTreeMap::new(),
             busy: HashSet::new(),
+            busy_since: BTreeMap::new(),
             last: BTreeMap::new(),
             generation: BTreeMap::new(),
             message: if demo {
-                "DEMO: dane przykladowe, bez polaczen i zapisu".into()
+                tr!("demo.notice")
             } else {
-                "Wybierz usluge, zaloguj sie lub wpisz klucz w ustawieniach".into()
+                tr!("app.welcome")
             },
             revision: 1,
         };
         if demo {
-            for (s, id, label, value, p, reset) in [
+            let hours = |n: i64| tr!("window.hours", n = n);
+            for (s, id, label, p, reset) in [
                 (
                     Service::Chatgpt,
                     "demo-5h",
-                    "Codex / sesja 5 h",
-                    "37% wykorzystano",
+                    format!("Codex / {}", hours(5)),
                     37.,
-                    "Reset dzis 18:20",
+                    "18:20",
                 ),
                 (
                     Service::Chatgpt,
                     "demo-week",
-                    "Codex / tydzien",
-                    "62% wykorzystano",
+                    format!("Codex / {}", tr!("window.days", n = 7)),
                     62.,
-                    "Reset sroda 09:00",
+                    "09:00",
                 ),
-                (
-                    Service::Openai,
-                    "month",
-                    "Budzet miesieczny",
-                    "8.40 USD",
-                    42.,
-                    "Budzet wlasny 20 USD",
-                ),
+                (Service::Openai, "month", tr!("cost.label"), 42., ""),
                 (
                     Service::Deepseek,
                     "USD",
-                    "Saldo USD",
-                    "13.72 USD",
+                    tr!("deepseek.balance", currency = "USD"),
                     31.4,
-                    "Kwota odniesienia 20 USD",
+                    "",
                 ),
                 (
                     Service::Claude,
                     "five_hour",
-                    "Sesja 5 h",
-                    "24% wykorzystano",
+                    tr!("claude.five_hour"),
                     24.,
-                    "Reset dzis 19:00",
+                    "19:00",
                 ),
                 (
                     Service::Claude,
                     "seven_day",
-                    "Tydzien",
-                    "81% wykorzystano",
+                    tr!("claude.week"),
                     81.,
-                    "Reset za 3 dni",
+                    "10.12 10:00",
                 ),
-                (
-                    Service::Anthropic,
-                    "month",
-                    "Budzet miesieczny",
-                    "3.20 USD",
-                    16.,
-                    "Budzet wlasny 20 USD",
-                ),
+                (Service::Anthropic, "month", tr!("cost.label"), 16., ""),
             ] {
+                let value = match s {
+                    Service::Openai => "8.40 USD".to_string(),
+                    Service::Deepseek => "13.72 USD".to_string(),
+                    Service::Anthropic => "3.20 USD".to_string(),
+                    _ => tr!("value.used", p = format!("{p:.0}")),
+                };
                 let mut m = Metric::new(s, id, label, value, Some(p), "DEMO");
-                m.reset = reset.into();
+                if !reset.is_empty() {
+                    m.reset = tr!("value.reset", time = reset);
+                }
                 data.metrics.insert(m.identity(), m);
                 data.status.insert(s, "DEMO".into());
             }
@@ -170,11 +195,14 @@ impl Engine {
             auth_message: d.auth_message.clone(),
             auth_url: d.auth_url.clone(),
             auth_code: d.auth_code.clone(),
+            auth_command: d.auth_command.clone(),
             account_label: d.account_label.clone(),
             auth_busy: d.auth_busy,
             config: d.config.clone(),
             metrics: d.metrics.values().cloned().collect(),
             status: d.status.clone(),
+            problem: d.problem.clone(),
+            report: d.report.clone(),
             message: d.message.clone(),
             revision: d.revision,
         }
@@ -190,19 +218,45 @@ impl Engine {
                 for m in d.metrics.values_mut() {
                     m.fetched -= chrono::Duration::hours(1);
                 }
+                d.status.insert(
+                    Service::Claude,
+                    tr!("claude.limited", reading = "10:42", retry = "11:05"),
+                );
+                d.problem.insert(Service::Claude, true);
             }
             "error" => {
+                let text = tr!(
+                    "claude.network",
+                    error = tr!(
+                        "net.connect",
+                        detail = "dns error: failed to lookup address"
+                    )
+                );
                 for m in d.metrics.values_mut() {
-                    m.error = Some("Brak połączenia. Spróbuj ponownie.".into());
+                    m.error = Some(text.clone());
                 }
-                for status in d.status.values_mut() {
-                    *status = "Błąd połączenia — odśwież ponownie".into();
+                for s in Service::ALL {
+                    d.status.insert(s, text.clone());
+                    d.problem.insert(s, true);
                 }
+                let mut t = Trace::new();
+                t.step(
+                    "GET https://api.anthropic.com/api/oauth/usage failed: error sending request",
+                );
+                d.report.insert(
+                    Service::Claude,
+                    diag::report(
+                        Service::Claude.name(),
+                        &text,
+                        &t,
+                        Some(&anyhow!(text.clone())),
+                    ),
+                );
             }
             "loading" => {
                 d.metrics.clear();
                 for status in d.status.values_mut() {
-                    *status = "Pobieranie danych…".into();
+                    *status = tr!("status.reading");
                 }
                 d.busy = Service::ALL.into_iter().collect();
             }
@@ -220,11 +274,16 @@ impl Engine {
         let mut config = d.config.clone();
         change(&mut config);
         config.normalize_layout();
-        if self.0.demo || self.0.store.save(&config).is_ok() {
-            d.config = config;
-            d.message = message;
+        match if self.0.demo {
+            Ok(())
         } else {
-            d.message = "Nie można zapisać ustawień".into();
+            self.0.store.save(&config)
+        } {
+            Ok(()) => {
+                d.config = config;
+                d.message = message;
+            }
+            Err(e) => d.message = tr!("settings.save_failed", error = e),
         }
         d.revision += 1;
     }
@@ -236,15 +295,11 @@ impl Engine {
                     c.hidden_services.push(service);
                 }
             },
-            format!(
-                "{}: {}",
-                service.name(),
-                if visible {
-                    "widoczna"
-                } else {
-                    "ukryta; monitorowanie bez zmian"
-                }
-            ),
+            if visible {
+                tr!("customize.shown", service = service.name())
+            } else {
+                tr!("customize.hidden", service = service.name())
+            },
         );
     }
     pub fn reorder(&self, service: Service, position: usize) {
@@ -254,11 +309,11 @@ impl Engine {
                 c.service_order
                     .insert(position.min(c.service_order.len()), service);
             },
-            format!(
-                "{} — pozycja {} z {}",
-                service.name(),
-                position.min(Service::ALL.len() - 1) + 1,
-                Service::ALL.len()
+            tr!(
+                "customize.moved",
+                service = service.name(),
+                position = position.min(Service::ALL.len() - 1) + 1,
+                count = Service::ALL.len()
             ),
         );
     }
@@ -268,7 +323,7 @@ impl Engine {
                 c.service_order = Service::ALL.to_vec();
                 c.hidden_services.clear();
             },
-            "Przywrócono domyślny układ usług".into(),
+            tr!("customize.reset_done"),
         );
     }
     pub fn appearance(&self, appearance: String, text_scale: u16) {
@@ -277,7 +332,31 @@ impl Engine {
                 c.appearance = appearance;
                 c.text_scale = text_scale;
             },
-            "Zapisano wygląd aplikacji".into(),
+            tr!("settings.appearance_saved"),
+        );
+    }
+    /// Switches the interface language and remembers it.
+    pub fn language(&self, code: &str) {
+        let used = crate::i18n::set(code);
+        let name = crate::i18n::languages()
+            .into_iter()
+            .find(|(c, _)| *c == used)
+            .map(|(_, n)| n)
+            .unwrap_or(used);
+        let code = code.to_owned();
+        self.preferences(
+            move |c| c.language = code,
+            tr!("settings.language_saved", language = name),
+        );
+    }
+    pub fn claude_auto_renew(&self, on: bool) {
+        self.preferences(
+            |c| c.claude_auto_renew = on,
+            if on {
+                tr!("claude.auto_renew_on")
+            } else {
+                tr!("claude.auto_renew_off")
+            },
         );
     }
     pub fn pin(&self, id: &str) {
@@ -289,16 +368,18 @@ impl Engine {
             .map(|m| m.label.clone())
         {
             d.config.selected = id.into();
-            d.message = format!("Ikona: {}", label);
+            d.message = tr!("tray.pinned", label = label);
             d.revision += 1;
-            if !self.0.demo && self.0.store.save(&d.config).is_err() {
-                d.message = "Nie mozna zapisac wybranego licznika".into();
+            if !self.0.demo {
+                if let Err(e) = self.0.store.save(&d.config) {
+                    d.message = tr!("settings.save_failed", error = e);
+                }
             }
         }
     }
     pub fn save(&self, s: Service, cfg: ServiceConfig, key: String, remember: bool) {
         if self.0.demo {
-            self.message("DEMO: ustawienia nie sa zapisywane");
+            self.message(tr!("demo.no_save"));
             return;
         }
         let this = self.clone();
@@ -306,7 +387,7 @@ impl Engine {
             let result = (|| {
                 ensure!(
                     decimal(&cfg.budget)? >= rust_decimal::Decimal::ZERO,
-                    "Budzet nie moze byc ujemny"
+                    tr!("settings.negative_budget")
                 );
                 if !key.trim().is_empty() {
                     this.0.store.set_key(s, key.trim().to_owned(), remember)?;
@@ -316,14 +397,14 @@ impl Engine {
                 *d.generation.entry(s).or_default() += 1;
                 d.metrics.retain(|_, m| m.service != s);
                 this.0.store.save(&d.config)?;
-                d.message = "Zapisano ustawienia uslugi".into();
+                d.message = tr!("settings.service_saved", service = s.name());
                 d.revision += 1;
                 Ok(())
             })();
             if let Err(e) = result {
                 this.message(format!("{e}"))
             } else {
-                this.refresh(s);
+                this.start(s, Job::Refresh { manual: true });
             }
         });
     }
@@ -340,10 +421,13 @@ impl Engine {
         d.config.show_remaining = show_remaining;
         d.config.show_api_remaining = show_api_remaining;
         d.revision += 1;
-        d.message = if self.0.demo || self.0.store.save(&d.config).is_ok() {
-            "Zapisano opcje aplikacji".into()
+        d.message = match if self.0.demo {
+            Ok(())
         } else {
-            "Nie mozna zapisac ustawien".into()
+            self.0.store.save(&d.config)
+        } {
+            Ok(()) => tr!("settings.general_saved"),
+            Err(e) => tr!("settings.save_failed", error = e),
         };
     }
     pub fn delete_key(&self, s: Service) {
@@ -356,9 +440,9 @@ impl Engine {
                 let mut d = this.0.data.lock().unwrap();
                 *d.generation.entry(s).or_default() += 1;
                 d.metrics.retain(|_, m| m.service != s);
-                d.status.insert(s, "Usunieto klucz".into());
+                d.status.insert(s, tr!("settings.key_deleted"));
                 d.revision += 1;
-                d.message = "Klucz usuniety".into();
+                d.message = tr!("settings.key_deleted");
             }
             Err(e) => this.message(e.to_string()),
         });
@@ -382,31 +466,46 @@ impl Engine {
                 .collect::<Vec<_>>()
         };
         for s in due {
-            self.refresh(s)
+            self.start(s, Job::Refresh { manual: false })
         }
     }
+    /// Refresh asked for by the person: every monitored service.
     pub fn refresh_all(&self) {
-        for s in Service::ALL {
-            self.refresh(s)
+        let enabled: Vec<_> = {
+            let d = self.0.data.lock().unwrap();
+            Service::ALL
+                .into_iter()
+                .filter(|s| d.config.services[s].enabled)
+                .collect()
+        };
+        if enabled.is_empty() && !self.0.demo {
+            self.message(tr!("status.nothing_enabled"));
+        }
+        for s in enabled {
+            self.start(s, Job::Refresh { manual: true })
+        }
+        if self.0.demo {
+            self.message(tr!("demo.no_connections"));
         }
     }
+    /// Refresh of one service asked for by the person.
     pub fn refresh(&self, s: Service) {
-        self.start(s, false, false)
+        self.start(s, Job::Refresh { manual: true })
     }
-    pub fn login(&self, s: Service) {
+    pub fn login(&self, s: Service, method: LoginMethod) {
         if s.api() {
             let _ = open::that(s.url());
             return;
         }
-        self.start(s, true, false)
+        self.start(s, Job::Login(method))
     }
-    pub fn login_config(&self, s: Service, cfg: ServiceConfig) {
+    pub fn login_config(&self, s: Service, cfg: ServiceConfig, method: LoginMethod) {
         if self.0.demo {
-            self.message("DEMO: brak logowania");
+            self.message(tr!("demo.no_login"));
             return;
         }
         if s.api() {
-            self.login(s);
+            self.login(s, method);
             return;
         }
         {
@@ -414,148 +513,272 @@ impl Engine {
             d.config.services.insert(s, cfg);
             *d.generation.entry(s).or_default() += 1;
             d.revision += 1;
-            if self.0.store.save(&d.config).is_err() {
-                d.message = "Nie mozna zapisac ustawien logowania".into();
+            if let Err(e) = self.0.store.save(&d.config) {
+                d.message = tr!("settings.save_failed", error = e);
                 return;
             }
         }
-        self.login(s);
+        self.login(s, method);
     }
     pub fn logout(&self, s: Service) {
-        self.start(s, false, true)
+        self.start(s, Job::Logout)
     }
-    fn start(&self, s: Service, login: bool, logout: bool) {
+    fn start(&self, s: Service, job: Job) {
         if self.0.demo {
-            self.message("DEMO: brak logowania i polaczen z uslugami");
+            self.message(tr!("demo.no_connections"));
             return;
         }
-        let (cfg, generation) = {
+        let manual = !matches!(job, Job::Refresh { manual: false });
+        let (cfg, generation, auto_renew) = {
             let mut d = self.0.data.lock().unwrap();
-            if !login && !logout && !d.config.services[&s].enabled {
+            if matches!(job, Job::Refresh { .. }) && !d.config.services[&s].enabled {
+                if manual {
+                    let text = tr!("status.disabled", service = s.name());
+                    d.status.insert(s, text.clone());
+                    d.message = text;
+                    d.revision += 1;
+                }
                 return;
             }
             if d.busy.contains(&s) {
-                d.message = "Usluga jest zajeta; dokoncz logowanie lub poczekaj na odczyt".into();
-                d.revision += 1;
+                if manual {
+                    d.message = tr!(
+                        "status.busy",
+                        service = s.name(),
+                        since = d
+                            .busy_since
+                            .get(&s)
+                            .map(|t| t.format("%H:%M:%S").to_string())
+                            .unwrap_or_default()
+                    );
+                    d.revision += 1;
+                }
                 return;
             }
-            if s == Service::Chatgpt && login {
+            if let Job::Login(_) = job {
                 d.auth_busy = true;
-                d.account_label.clear();
-                d.auth_message = "Przygotowywanie logowania…".into();
+                d.auth_service = Some(s);
+                if s == Service::Chatgpt {
+                    d.account_label.clear();
+                }
+                d.auth_message = tr!("login.preparing");
                 d.auth_url.clear();
                 d.auth_code.clear();
+                d.auth_command.clear();
             }
             d.busy.insert(s);
+            d.busy_since.insert(s, Local::now());
             d.last.insert(s, Instant::now());
             d.status.insert(
                 s,
-                if login {
-                    "Dokoncz logowanie w przegladarce"
-                } else if logout {
-                    "Wylogowywanie..."
-                } else {
-                    "Odswiezanie..."
-                }
-                .into(),
+                match job {
+                    Job::Login(_) => tr!("status.signing_in"),
+                    Job::Logout => tr!("status.disconnecting"),
+                    Job::Refresh { .. } => tr!(
+                        "status.reading_since",
+                        time = Local::now().format("%H:%M:%S")
+                    ),
+                },
             );
             d.revision += 1;
             (
                 d.config.services[&s].clone(),
                 *d.generation.get(&s).unwrap_or(&0),
+                d.config.claude_auto_renew,
             )
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        if s == Service::Chatgpt {
+        if let Job::Login(_) = job {
             *self.0.login_cancel.lock().unwrap() = Some(cancel.clone());
         }
-        // Claude Code's sign-in avoids the Cloudflare check claude.ai shows to
-        // background browser reads, so it is preferred whenever it exists.
-        let via_claude_code = s == Service::Claude && claude_code::available();
         let this = self.clone();
         std::thread::spawn(move || {
             let progress = |p| this.auth_progress(p);
-            let result: Result<Vec<Metric>> = (|| {
-                if logout {
-                    if s == Service::Chatgpt {
-                        codex::logout(&this.0.store.root)?;
-                    } else {
-                        this.0.browser.clear(s)?;
-                    }
-                    return Ok(vec![]);
-                }
-                if s.api() {
-                    let key = this.0.store.key(s)?;
-                    providers::api(s, &key, &cfg)
-                } else if s == Service::Chatgpt {
-                    let v = if login {
-                        codex::login(&this.0.store.root, cfg.device_login, cancel, &progress)?
-                    } else {
-                        codex::limits(&this.0.store.root, cancel, &progress)?
-                    };
-                    providers::codex(&v)
-                } else if via_claude_code {
-                    claude_code::read(&this.0.store.root)
-                } else if login {
-                    this.0.browser.login(s, &cfg)?;
-                    Ok(vec![])
-                } else {
-                    this.0.browser.refresh(s, &cfg)
-                }
-            })();
-            let mut d = this.0.data.lock().unwrap();
-            d.busy.remove(&s);
-            if s == Service::Chatgpt && login {
-                d.auth_busy = false;
-                d.auth_message.clear();
-                d.auth_url.clear();
-                d.auth_code.clear();
-            }
-            if logout {
-                if s == Service::Chatgpt {
-                    d.account_label.clear();
-                }
-                d.config.services.get_mut(&s).unwrap().enabled = false;
-                if !this.0.demo {
-                    let _ = this.0.store.save(&d.config);
-                }
-            }
-            if d.generation.get(&s).copied().unwrap_or(0) != generation {
-                d.last.remove(&s);
-                d.revision += 1;
-                return;
-            }
-            match result {
-                Ok(metrics) => {
-                    d.metrics.retain(|_, m| m.service != s);
-                    for m in metrics {
-                        d.metrics.insert(m.identity(), m);
-                    }
-                    let text = if logout {
-                        "Wyczyszczono sesje lokalna"
-                    } else if login && !(s == Service::Chatgpt) && !via_claude_code {
-                        "Zaloguj się w otwartym oknie przeglądarki, zamknij je i naciśnij Odśwież"
-                    } else {
-                        "Aktualne"
-                    };
-                    d.status.insert(s, text.into());
-                    d.message = text.into();
-                    if login {
-                        d.config.services.get_mut(&s).unwrap().enabled = true;
-                        let _ = this.0.store.save(&d.config);
-                    }
-                }
-                Err(e) => {
-                    let text = e.to_string();
-                    d.status.insert(s, text.clone());
-                    for m in d.metrics.values_mut().filter(|m| m.service == s) {
-                        m.error = Some(text.clone());
-                    }
-                    d.message = format!("{}: {text}", s.name());
-                }
-            }
-            d.revision += 1;
+            let mut trace = Trace::new();
+            trace.step(format!("{} · {:?}", s.name(), job));
+            let result = this.run(s, job, &cfg, auto_renew, cancel, &progress, &mut trace);
+            this.finish(s, job, generation, result, trace);
         });
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        &self,
+        s: Service,
+        job: Job,
+        cfg: &ServiceConfig,
+        auto_renew: bool,
+        cancel: Arc<AtomicBool>,
+        progress: &dyn Fn(codex::Progress),
+        trace: &mut Trace,
+    ) -> Result<Reading> {
+        let root = &self.0.store.root;
+        let manual = !matches!(job, Job::Refresh { manual: false });
+        match job {
+            Job::Logout => {
+                let note = if s == Service::Chatgpt {
+                    if codex::logout(root, trace)? {
+                        tr!("status.disconnected")
+                    } else {
+                        tr!("status.disconnected_codex_shared")
+                    }
+                } else {
+                    self.0.browser.clear(s)?;
+                    if s == Service::Claude {
+                        tr!("status.disconnected_claude")
+                    } else {
+                        tr!("status.disconnected")
+                    }
+                };
+                Ok(Reading {
+                    metrics: vec![],
+                    note: Some(note),
+                })
+            }
+            _ if s.api() => {
+                let key = self.0.store.key(s)?;
+                trace.step("Asking the provider's API with the saved key");
+                Ok(providers::api(s, &key, cfg)
+                    .inspect_err(|e| trace.step(format!("Failed: {e}")))?
+                    .into())
+            }
+            Job::Login(method) if s == Service::Chatgpt => {
+                let v = codex::login(root, method == LoginMethod::Device, cancel, progress, trace)?;
+                Ok(providers::codex(&v)?.into())
+            }
+            Job::Refresh { .. } if s == Service::Chatgpt => {
+                let v = codex::limits(root, cancel, progress, trace)?;
+                let rows = providers::codex(&v)?;
+                trace.step(format!("Read {} limits", rows.len()));
+                Ok(rows.into())
+            }
+            Job::Login(LoginMethod::Browser) => {
+                trace.step("Opening a separate browser window for signing in to claude.ai");
+                self.0.browser.login(s, cfg)?;
+                Ok(Reading {
+                    metrics: vec![],
+                    note: Some(tr!("browser.finish_login")),
+                })
+            }
+            Job::Login(_) => {
+                claude_code::login(cancel, progress, trace)?;
+                claude_code::read(
+                    root,
+                    &claude_code::Options {
+                        manual: true,
+                        auto_renew,
+                    },
+                    trace,
+                )
+            }
+            Job::Refresh { .. } => {
+                if claude_code::available() {
+                    claude_code::read(root, &claude_code::Options { manual, auto_renew }, trace)
+                } else if self.0.browser.has_profile(s) {
+                    trace.step("Claude Code is not signed in on this computer; reading claude.ai in the separate browser profile");
+                    Ok(self.0.browser.refresh(s, cfg)?.into())
+                } else {
+                    trace.step(format!(
+                        "No Claude Code sign-in ({}) and no browser sign-in",
+                        if claude_code::cli().is_some() {
+                            "Claude Code is installed"
+                        } else {
+                            "Claude Code program not found"
+                        }
+                    ));
+                    Err(anyhow!(if claude_code::cli().is_some() {
+                        tr!("claude.not_signed_in")
+                    } else {
+                        tr!("claude.cli_missing")
+                    }))
+                }
+            }
+        }
+    }
+    fn finish(&self, s: Service, job: Job, generation: u64, result: Result<Reading>, trace: Trace) {
+        let root = &self.0.store.root;
+        let mut d = self.0.data.lock().unwrap();
+        d.busy.remove(&s);
+        d.busy_since.remove(&s);
+        if let Job::Login(_) = job {
+            d.auth_busy = false;
+            d.auth_service = None;
+            d.auth_message.clear();
+            d.auth_url.clear();
+            d.auth_code.clear();
+            d.auth_command.clear();
+        }
+        if job == Job::Logout {
+            if s == Service::Chatgpt {
+                d.account_label.clear();
+            }
+            d.config.services.get_mut(&s).unwrap().enabled = false;
+            if !self.0.demo {
+                let _ = self.0.store.save(&d.config);
+            }
+        }
+        if d.generation.get(&s).copied().unwrap_or(0) != generation {
+            trace_log(
+                root,
+                s,
+                "settings changed during the read; result dropped",
+                &trace,
+                None,
+            );
+            d.last.remove(&s);
+            d.revision += 1;
+            return;
+        }
+        match result {
+            Ok(reading) => {
+                let has_rows = !reading.metrics.is_empty();
+                if has_rows || job == Job::Logout {
+                    d.metrics.retain(|_, m| m.service != s);
+                }
+                let count = reading.metrics.len();
+                for m in reading.metrics {
+                    d.metrics.insert(m.identity(), m);
+                }
+                let problem = reading.note.is_some() && job != Job::Logout;
+                let text = reading
+                    .note
+                    .unwrap_or_else(|| tr!("status.updated", time = Local::now().format("%H:%M")));
+                d.report
+                    .insert(s, diag::report(s.name(), &text, &trace, None));
+                if problem {
+                    trace_log(root, s, &text, &trace, None);
+                } else {
+                    diag::log(
+                        root,
+                        &format!(
+                            "{} {}: {} ({count} limits)",
+                            Local::now().format("%Y-%m-%d %H:%M:%S"),
+                            s.name(),
+                            diag::scrub(&text)
+                        ),
+                    );
+                }
+                d.status.insert(s, text.clone());
+                d.problem.insert(s, problem);
+                d.message = format!("{}: {text}", s.name());
+                if matches!(job, Job::Login(_)) {
+                    d.config.services.get_mut(&s).unwrap().enabled = true;
+                    let _ = self.0.store.save(&d.config);
+                }
+            }
+            Err(e) => {
+                let text = e.to_string();
+                d.report
+                    .insert(s, diag::report(s.name(), &text, &trace, Some(&e)));
+                trace_log(root, s, &text, &trace, Some(&e));
+                d.status.insert(s, text.clone());
+                d.problem.insert(s, true);
+                for m in d.metrics.values_mut().filter(|m| m.service == s) {
+                    m.error = Some(text.clone());
+                }
+                d.message = format!("{}: {text}", s.name());
+            }
+        }
+        d.revision += 1;
     }
     fn auth_progress(&self, p: codex::Progress) {
         let mut d = self.0.data.lock().unwrap();
@@ -564,47 +787,45 @@ impl Engine {
                 d.auth_message = text.clone();
                 d.message = text;
             }
+            codex::Progress::Command(command) => d.auth_command = command,
             codex::Progress::Prompt { url, code } => {
                 d.auth_url = url;
                 d.auth_code = code;
                 d.auth_message = if d.auth_code.is_empty() {
-                    "Dokończ logowanie w przeglądarce. Aplikacja czeka na potwierdzenie.".into()
+                    tr!("login.finish_in_browser")
                 } else {
-                    "Wpisz ten kod na otwartej stronie ChatGPT.".into()
+                    tr!("login.enter_code")
                 };
             }
             codex::Progress::Connected(label) => {
                 d.account_label = label;
-                d.auth_message = "Konto potwierdzone. Pobieranie limitów…".into();
+                d.auth_message = tr!("login.confirmed");
             }
         }
         d.revision += 1;
     }
     /// One synchronous read of a service, as a background refresh does it.
     /// Used by `--check` to test every tracker without the window.
-    pub fn read_now(&self, s: Service) -> Result<Vec<Metric>> {
-        let cfg = self.0.data.lock().unwrap().config.services[&s].clone();
-        if s.api() {
-            let key = self.0.store.key(s)?;
-            providers::api(s, &key, &cfg)
-        } else if s == Service::Chatgpt {
-            let v = codex::limits(
-                &self.0.store.root,
-                Arc::new(AtomicBool::new(false)),
-                &|_| {},
-            )?;
-            providers::codex(&v)
-        } else if s == Service::Claude && claude_code::available() {
-            claude_code::read(&self.0.store.root)
-        } else {
-            self.0.browser.refresh(s, &cfg)
-        }
+    pub fn read_now(&self, s: Service, trace: &mut Trace) -> Result<Reading> {
+        let (cfg, auto_renew) = {
+            let d = self.0.data.lock().unwrap();
+            (d.config.services[&s].clone(), d.config.claude_auto_renew)
+        };
+        self.run(
+            s,
+            Job::Refresh { manual: true },
+            &cfg,
+            auto_renew,
+            Arc::new(AtomicBool::new(false)),
+            &|_| {},
+            trace,
+        )
     }
     pub fn cancel_login(&self) {
         if let Some(cancel) = self.0.login_cancel.lock().unwrap().as_ref() {
             cancel.store(true, Ordering::Relaxed);
         }
-        self.message("Anulowanie logowania…");
+        self.message(tr!("login.cancelling"));
     }
     pub fn request_show(&self) {
         self.0.show.store(true, Ordering::Relaxed)
@@ -632,6 +853,16 @@ impl Engine {
     }
 }
 
+fn trace_log(
+    root: &std::path::Path,
+    s: Service,
+    outcome: &str,
+    trace: &Trace,
+    e: Option<&anyhow::Error>,
+) {
+    diag::log(root, &diag::report(s.name(), outcome, trace, e));
+}
+
 pub fn selected(s: &Snapshot) -> Option<&Metric> {
     s.metrics.iter().find(|m| m.identity() == s.config.selected)
 }
@@ -648,12 +879,12 @@ pub fn tooltip(s: &Snapshot) -> String {
             m.service.name(),
             m.label,
             if m.current(s.config.interval) {
-                ""
+                String::new()
             } else {
-                " [nieaktualne]"
+                format!(" [{}]", tr!("value.stale_tag"))
             }
         ),
-        None => "AI Gauge - wybierz licznik w menu".into(),
+        None => tr!("tray.pick"),
     }
 }
 
@@ -720,10 +951,10 @@ mod tests {
         let engine = Engine::new(store, Config::default(), true);
         let mut s = engine.snapshot();
         assert_eq!(tray_percent(&s), Some(37.));
-        assert!(tooltip(&s).contains("37% wykorzystano"));
+        assert!(tooltip(&s).contains(&tr!("value.used", p = 37)));
         s.config.show_remaining = true;
         assert_eq!(tray_percent(&s), Some(63.));
-        assert!(tooltip(&s).contains("63% pozostało"));
+        assert!(tooltip(&s).contains(&tr!("value.left", p = 63)));
         let id = s.config.selected.clone();
         let m = s.metrics.iter_mut().find(|m| m.identity() == id).unwrap();
         m.label = "Long provider limit name ".repeat(10);
@@ -731,11 +962,11 @@ mod tests {
             .chars()
             .take(120)
             .collect::<String>()
-            .contains("63% pozostało"));
+            .contains(&tr!("value.left", p = 63)));
         let m = s.metrics.iter_mut().find(|m| m.identity() == id).unwrap();
         m.fetched -= chrono::Duration::seconds(1000);
         assert_eq!(tray_percent(&s), None);
-        assert!(tooltip(&s).contains("[nieaktualne]"));
+        assert!(tooltip(&s).contains(&tr!("value.stale_tag")));
         let m = s.metrics.iter_mut().find(|m| m.identity() == id).unwrap();
         m.fetched = chrono::Utc::now();
         m.error = Some("offline".into());

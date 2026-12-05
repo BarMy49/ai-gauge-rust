@@ -1,4 +1,4 @@
-use crate::model::*;
+use crate::{diag, model::*, tr};
 use anyhow::{anyhow, bail, ensure, Result};
 use chrono::{Datelike, TimeZone, Utc};
 use reqwest::blocking::{Client, RequestBuilder};
@@ -14,32 +14,53 @@ pub fn client() -> Result<Client> {
         .timeout(Duration::from_secs(20))
         .connect_timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
-        .user_agent("AI-Gauge/0.2.0")
+        .user_agent(concat!("AI-Gauge/", env!("CARGO_PKG_VERSION")))
         .build()?)
 }
+/// A plain-language reason for a failed connection.
+pub fn net_reason(e: &reqwest::Error) -> String {
+    let detail = diag::snippet(&format!("{e:#}"), 200);
+    if e.is_timeout() {
+        tr!("net.timeout", detail = detail)
+    } else if e.is_connect() {
+        tr!("net.connect", detail = detail)
+    } else {
+        tr!("net.other", detail = detail)
+    }
+}
 pub fn response(r: RequestBuilder) -> Result<Value> {
-    let r = r
-        .send()
-        .map_err(|_| anyhow!("Brak polaczenia, blad TLS lub przekroczony czas odpowiedzi"))?;
+    let r = r.send().map_err(|e| anyhow!(net_reason(&e)))?;
     let status = r.status();
     if !status.is_success() {
-        bail!(
-            "HTTP {}: {}",
-            status.as_u16(),
-            match status.as_u16() {
-                401 => "sprawdz klucz lub zaloguj ponownie",
-                403 => "brak uprawnien (raporty kosztow wymagaja klucza ADMIN)",
-                429 => "limit zapytan; odczekaj",
-                _ => "blad uslugi",
-            }
-        )
+        let body = r.text().unwrap_or_default();
+        let server = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| {
+                v["error"]["message"]
+                    .as_str()
+                    .or(v["error"].as_str())
+                    .or(v["message"].as_str())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| body.clone());
+        bail!(tr!(
+            "api.http",
+            status = status.as_u16(),
+            hint = match status.as_u16() {
+                401 => tr!("api.hint_401"),
+                403 => tr!("api.hint_403"),
+                429 => tr!("api.hint_429"),
+                _ => tr!("api.hint_other"),
+            },
+            detail = diag::snippet(&server, 200)
+        ))
     }
     let mut bytes = Vec::new();
     r.take(8 * 1024 * 1024 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|_| anyhow!("Nie mozna odczytac odpowiedzi"))?;
-    ensure!(bytes.len() < 8 * 1024 * 1024, "Odpowiedz za duza");
-    serde_json::from_slice(&bytes).map_err(|_| anyhow!("Nieprawidlowy JSON uslugi"))
+        .map_err(|e| anyhow!(tr!("api.read_failed", error = e)))?;
+    ensure!(bytes.len() < 8 * 1024 * 1024, tr!("api.too_big"));
+    serde_json::from_slice(&bytes).map_err(|e| anyhow!(tr!("api.bad_json", error = e)))
 }
 pub fn api(s: Service, key: &str, cfg: &ServiceConfig) -> Result<Vec<Metric>> {
     validate_key(key)?;
@@ -83,7 +104,7 @@ pub fn api(s: Service, key: &str, cfg: &ServiceConfig) -> Result<Vec<Metric>> {
                     ("ending_at", now.to_rfc3339()),
                     ("limit", "31".into()),
                 ]),
-            _ => bail!("Nie jest to usluga API"),
+            _ => bail!("not an API service"),
         };
         let req = if let Some(ref p) = cursor {
             req.query(&[("page", p)])
@@ -99,24 +120,21 @@ pub fn api(s: Service, key: &str, cfg: &ServiceConfig) -> Result<Vec<Metric>> {
             .get("next_page")
             .and_then(Value::as_str)
             .filter(|p| !p.is_empty())
-            .ok_or_else(|| anyhow!("Niepelny raport: brak kursora"))?;
-        ensure!(
-            seen.insert(next.to_owned()),
-            "Niepelny raport: zapetlona paginacja"
-        );
+            .ok_or_else(|| anyhow!(tr!("api.incomplete")))?;
+        ensure!(seen.insert(next.to_owned()), tr!("api.incomplete"));
         cursor = Some(next.to_owned());
     }
-    bail!("Raport przekroczyl limit stron; nie pokazujemy czesciowego kosztu")
+    bail!(tr!("api.too_many_pages"))
 }
 pub fn costs_page(s: Service, v: &Value) -> Result<Decimal> {
     let mut total = Decimal::ZERO;
     for bucket in v["data"]
         .as_array()
-        .ok_or_else(|| anyhow!("Brak danych kosztow"))?
+        .ok_or_else(|| anyhow!(tr!("api.bad_format")))?
     {
         for row in bucket["results"]
             .as_array()
-            .ok_or_else(|| anyhow!("Nieprawidlowy koszyk kosztow"))?
+            .ok_or_else(|| anyhow!(tr!("api.bad_format")))?
         {
             if s == Service::Openai {
                 ensure!(
@@ -124,7 +142,7 @@ pub fn costs_page(s: Service, v: &Value) -> Result<Decimal> {
                         .as_str()
                         .unwrap_or("usd")
                         .eq_ignore_ascii_case("usd"),
-                    "Waluta raportu inna niz USD"
+                    tr!("api.not_usd")
                 );
                 total += numeric(&row["amount"]["value"])?;
             } else {
@@ -133,7 +151,7 @@ pub fn costs_page(s: Service, v: &Value) -> Result<Decimal> {
                         .as_str()
                         .unwrap_or("USD")
                         .eq_ignore_ascii_case("USD"),
-                    "Waluta raportu inna niz USD"
+                    tr!("api.not_usd")
                 );
                 total += numeric(&row["amount"])? / Decimal::from(100);
             }
@@ -145,7 +163,7 @@ pub fn numeric(v: &Value) -> Result<Decimal> {
     match v {
         Value::String(s) => decimal(s),
         Value::Number(n) => decimal(&n.to_string()),
-        _ => bail!("Brak kwoty w odpowiedzi"),
+        _ => bail!(tr!("api.bad_format")),
     }
 }
 pub fn deepseek(v: &Value, c: &ServiceConfig) -> Result<Vec<Metric>> {
@@ -153,14 +171,14 @@ pub fn deepseek(v: &Value, c: &ServiceConfig) -> Result<Vec<Metric>> {
     let base = decimal(&c.budget)?;
     for r in v["balance_infos"]
         .as_array()
-        .ok_or_else(|| anyhow!("Brak informacji o saldzie"))?
+        .ok_or_else(|| anyhow!(tr!("api.bad_format")))?
     {
         let currency = r["currency"]
             .as_str()
-            .ok_or_else(|| anyhow!("Brak waluty"))?;
-        ensure!(["USD", "CNY"].contains(&currency), "Nieznana waluta");
+            .ok_or_else(|| anyhow!(tr!("api.bad_format")))?;
+        ensure!(["USD", "CNY"].contains(&currency), tr!("api.bad_format"));
         let balance = numeric(&r["total_balance"])?;
-        ensure!(balance >= Decimal::ZERO, "Nieprawidlowe saldo");
+        ensure!(balance >= Decimal::ZERO, tr!("api.bad_format"));
         let p = if c.currency == currency {
             ratio((base - balance).max(Decimal::ZERO), base)
         } else {
@@ -169,28 +187,28 @@ pub fn deepseek(v: &Value, c: &ServiceConfig) -> Result<Vec<Metric>> {
         let mut m = Metric::new(
             Service::Deepseek,
             currency,
-            format!("Saldo {currency}"),
+            tr!("deepseek.balance", currency = currency),
             format!("{balance:.2} {currency}"),
             p,
-            "Oficjalne API salda; procent wzgledem wlasnej kwoty odniesienia",
+            tr!("deepseek.source"),
         );
-        m.reset = format!(
-            "Promocyjne: {}; doladowane: {}",
-            r["granted_balance"].as_str().unwrap_or("?"),
-            r["topped_up_balance"].as_str().unwrap_or("?")
+        m.reset = tr!(
+            "deepseek.parts",
+            granted = r["granted_balance"].as_str().unwrap_or("?"),
+            topped = r["topped_up_balance"].as_str().unwrap_or("?")
         );
         rows.push(m);
     }
-    ensure!(!rows.is_empty(), "Usluga nie zwrocila salda");
+    ensure!(!rows.is_empty(), tr!("api.bad_format"));
     Ok(rows)
 }
 /// Readable length of a limit window, e.g. 300 -> "5 h", 10080 -> "7 dni".
 fn window(mins: i64) -> String {
     match mins {
-        1440 => "1 dzień".into(),
-        m if m >= 1440 && m % 1440 == 0 => format!("{} dni", m / 1440),
-        m if m >= 60 && m % 60 == 0 => format!("{} h", m / 60),
-        m => format!("{m} min"),
+        1440 => tr!("window.day"),
+        m if m >= 1440 && m % 1440 == 0 => tr!("window.days", n = m / 1440),
+        m if m >= 60 && m % 60 == 0 => tr!("window.hours", n = m / 60),
+        m => tr!("window.minutes", n = m),
     }
 }
 pub fn codex(v: &Value) -> Result<Vec<Metric>> {
@@ -207,7 +225,7 @@ pub fn codex(v: &Value) -> Result<Vec<Metric>> {
             let p = percent(
                 b[k]["usedPercent"]
                     .as_f64()
-                    .ok_or_else(|| anyhow!("Brak procentu Codex"))?,
+                    .ok_or_else(|| anyhow!(tr!("codex.bad_limits")))?,
             )?;
             let mins = b[k]["windowDurationMins"].as_i64().unwrap_or(0);
             let name = b["limitName"].as_str().unwrap_or(&id);
@@ -215,15 +233,15 @@ pub fn codex(v: &Value) -> Result<Vec<Metric>> {
                 Service::Chatgpt,
                 format!("codex/{id}/{k}"),
                 format!("Codex: {name} / {}", window(mins)),
-                format!("{p:.0}% wykorzystano"),
+                tr!("value.used", p = format!("{p:.0}")),
                 Some(p),
-                "Oficjalny Codex app-server. To limit Codex, nie wszystkich rozmow ChatGPT.",
+                tr!("codex.source"),
             );
             if let Some(t) = b[k]["resetsAt"].as_i64() {
                 if let Some(t) = Utc.timestamp_opt(t, 0).single() {
-                    m.reset = format!(
-                        "Reset {}",
-                        t.with_timezone(&chrono::Local).format("%d.%m %H:%M")
+                    m.reset = tr!(
+                        "value.reset",
+                        time = t.with_timezone(&chrono::Local).format("%d.%m %H:%M")
                     );
                 }
             }
@@ -233,21 +251,21 @@ pub fn codex(v: &Value) -> Result<Vec<Metric>> {
             rows.push(Metric::new(
                 Service::Chatgpt,
                 format!("codex/{id}/credits"),
-                "Kredyty Codex",
+                tr!("codex.credits"),
                 balance,
                 None,
-                "Codex app-server",
+                tr!("codex.source"),
             ))
         }
     }
-    ensure!(!rows.is_empty(), "Brak licznikow Codex; sprawdz logowanie");
+    ensure!(!rows.is_empty(), tr!("codex.no_limits"));
     Ok(rows)
 }
 pub fn claude(v: &Value) -> Result<Vec<Metric>> {
     let mut out = vec![];
     for (k, value) in v
         .as_object()
-        .ok_or_else(|| anyhow!("Nieznany format limitow Claude"))?
+        .ok_or_else(|| anyhow!(tr!("claude.bad_answer")))?
     {
         if !value.is_object()
             || value.get("utilization").is_none()
@@ -256,43 +274,40 @@ pub fn claude(v: &Value) -> Result<Vec<Metric>> {
             continue;
         }
         let label = match k.as_str() {
-            "five_hour" => "Sesja 5 h".into(),
-            "seven_day" => "Tydzien".into(),
-            "seven_day_sonnet" => "Sonnet / tydzien".into(),
-            "seven_day_opus" => "Opus / tydzien".into(),
-            "seven_day_oauth_apps" => "Aplikacje OAuth / tydzien".into(),
-            "extra_usage" => "Dodatkowe uzycie".into(),
+            "five_hour" => tr!("claude.five_hour"),
+            "seven_day" => tr!("claude.week"),
+            "seven_day_sonnet" => tr!("claude.week_sonnet"),
+            "seven_day_opus" => tr!("claude.week_opus"),
+            "seven_day_oauth_apps" => tr!("claude.week_oauth"),
+            "extra_usage" => tr!("claude.extra"),
             _ => k.replace('_', " "),
         };
         let p = percent(
             v[k]["utilization"]
                 .as_f64()
-                .ok_or_else(|| anyhow!("Nieznany format limitow Claude"))?,
+                .ok_or_else(|| anyhow!(tr!("claude.bad_answer")))?,
         )?;
         let mut m = Metric::new(
             Service::Claude,
             k,
             label,
-            format!("{p:.0}% wykorzystano"),
+            tr!("value.used", p = format!("{p:.0}")),
             Some(p),
-            "Panel Claude Usage (wewnetrzny interfejs strony)",
+            tr!("claude.source_web"),
         );
         if let Some(r) = v[k]["resets_at"].as_str() {
             m.reset = DateTime::parse_from_rfc3339(r)
                 .map(|d| {
-                    format!(
-                        "Reset {}",
-                        d.with_timezone(&chrono::Local).format("%d.%m %H:%M")
+                    tr!(
+                        "value.reset",
+                        time = d.with_timezone(&chrono::Local).format("%d.%m %H:%M")
                     )
                 })
-                .unwrap_or_else(|_| "Reset: brak poprawnej daty".into());
+                .unwrap_or_default();
         }
         out.push(m)
     }
-    ensure!(
-        !out.is_empty(),
-        "Konto nie zwrocilo rozpoznanych licznikow Claude"
-    );
+    ensure!(!out.is_empty(), tr!("claude.no_limits"));
     Ok(out)
 }
 use chrono::DateTime;
@@ -329,10 +344,10 @@ mod tests {
     }
     #[test]
     fn codex_windows_read_naturally() {
-        assert_eq!(window(300), "5 h");
-        assert_eq!(window(10080), "7 dni");
-        assert_eq!(window(43200), "30 dni");
-        assert_eq!(window(45), "45 min");
+        assert_eq!(window(300), tr!("window.hours", n = 5));
+        assert_eq!(window(10080), tr!("window.days", n = 7));
+        assert_eq!(window(1440), tr!("window.day"));
+        assert_eq!(window(45), tr!("window.minutes", n = 45));
     }
     #[test]
     fn empty_is_not_zero() {

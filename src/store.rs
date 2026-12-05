@@ -43,7 +43,7 @@ impl Store {
             .write(true)
             .open(self.root.join("instance.lock"))?;
         f.try_lock_exclusive()
-            .context("AI Gauge juz dziala. Otworz okno z ikony tray.")?;
+            .context(crate::tr!("app.already_running"))?;
         Ok(f)
     }
     pub fn load(&self) -> Result<Config> {
@@ -64,12 +64,12 @@ impl Store {
         f.write_all(&serde_json::to_vec_pretty(c)?)?;
         f.as_file().sync_all()?;
         f.persist(self.root.join("settings.json"))
-            .map_err(|_| anyhow::anyhow!("Nie mozna zapisac ustawien"))?;
+            .map_err(|e| anyhow::anyhow!(crate::tr!("settings.save_failed", error = e)))?;
         Ok(())
     }
     fn entry(s: Service) -> Result<keyring::Entry> {
         keyring::Entry::new("AI Gauge Rust", s.id())
-            .map_err(|_| anyhow::anyhow!("Nie mozna otworzyc systemowego magazynu kluczy"))
+            .map_err(|e| anyhow::anyhow!(crate::tr!("keys.store_unavailable", error = e)))
     }
     pub fn key(&self, s: Service) -> Result<Zeroizing<String>> {
         if let Some(v) = self.ram.lock().unwrap().get(&s) {
@@ -78,20 +78,16 @@ impl Store {
         match Self::entry(s)?.get_password() {
             Ok(v) => Ok(Zeroizing::new(v)),
             Err(keyring::Error::NoEntry) => Ok(Zeroizing::new(String::new())),
-            Err(_) => anyhow::bail!(
-                "Odblokuj systemowy magazyn kluczy albo wpisz klucz tylko na te sesje"
-            ),
+            Err(_) => anyhow::bail!(crate::tr!("keys.locked")),
         }
     }
     pub fn set_key(&self, s: Service, value: String, remember: bool) -> Result<()> {
         let value = Zeroizing::new(value);
         validate_key(&value)?;
         if remember {
-            Self::entry(s)?.set_password(&value).map_err(|_| {
-                anyhow::anyhow!(
-                    "Nie mozna zapisac klucza. Odblokuj magazyn lub wybierz zapis tylko w pamieci."
-                )
-            })?;
+            Self::entry(s)?
+                .set_password(&value)
+                .map_err(|_| anyhow::anyhow!(crate::tr!("keys.save_failed")))?;
             self.ram.lock().unwrap().remove(&s);
         } else {
             // A RAM-only override must work even without a keyring. The previous
@@ -104,7 +100,7 @@ impl Store {
         let entry = Self::entry(s)?;
         match entry.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => {}
-            Err(_) => anyhow::bail!("Nie mozna usunac klucza z magazynu systemowego"),
+            Err(e) => anyhow::bail!(crate::tr!("keys.delete_failed", error = e)),
         };
         self.ram.lock().unwrap().remove(&s);
         Ok(())

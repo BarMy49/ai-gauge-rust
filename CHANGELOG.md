@@ -3,6 +3,60 @@
 Every release on GitHub uses the section for its version from this file as its
 release notes. Add a section here before tagging a new version.
 
+## Unreleased
+
+### Fixed
+- **Claude stuck on "Dane nieaktualne – odśwież" and Refresh doing nothing.** Two causes:
+  - Claude's usage address limits frequent requests (HTTP 429). The app then kept showing
+    the last reading, which after 11 minutes counted as out of date, and **Odśwież** went
+    through the same 5-minute wait and 429 pause, so it returned the same old reading and
+    even reported "Aktualne". Now the status line says exactly what is happening (for example
+    "Claude is limiting requests (HTTP 429). Showing the reading from 10:42; next try at
+    11:05"), and **Refresh** always asks Claude again, at most once a minute.
+  - Claude Code's sign-in token runs out a few hours after Claude Code was last used, and only
+    Claude Code renews it. That is why the gauge worked while Claude Code was in use and went
+    stale when idle. The app now has Claude Code renew it: it runs `claude -p` once in the
+    background, with settings, hooks, tools and MCP servers switched off and nothing saved. This
+    sends one very short message to Claude Haiku, at most once every few hours. It can be
+    switched off with **Renew the Claude Code sign-in automatically**. The app still never
+    writes Claude Code's sign-in file itself.
+- **ChatGPT / Codex ignored `codex login`.** The app kept its own separate sign-in inside its
+  data folder, so signing in with the Codex CLI in a terminal (as the help text said) did not
+  count. It now uses the Codex CLI's own sign-in in `~/.codex`. A private sign-in made by an
+  older version is still used when it is the only one. The installed Codex CLI is now
+  preferred over the downloaded helper.
+- Refresh on a service page refreshes only that service. Refreshing a service whose monitoring
+  is off, or one that is still busy, now says so instead of doing nothing.
+
+### Added
+- **English.** The whole app, tray menu and `--check` output are available in English and
+  Polish. By default the app follows the system language; **Settings → Language** changes it.
+- **Languages from JSON files.** All texts live in `locales/en.json` and `locales/pl.json`. New
+  languages can be added without rebuilding: **Open language folder** creates
+  `en.json.template`; copy it to e.g. `de.json`, translate it and restart. Missing texts fall
+  back to English. `--lang <code>` picks a language for one run.
+- **Sign-in through the official CLIs.** **Sign in with Claude Code** and **Sign in with Codex**
+  open a terminal window running `claude auth login` or `codex login` (`codex login
+  --device-auth` for **Sign in with a code**) and continue by themselves once the new sign-in is
+  saved. The command is also shown in the app, in case no terminal window can be opened. The
+  old Claude browser window is still available under "Without Claude Code".
+- **Detailed status and bug-report details.** Every read records its steps: which sign-in was
+  used and when its token expires, each request with its HTTP status, `retry-after` and the
+  server's message, what Codex answered, Codex's own error output, and how long each step took.
+  The service page shows what went wrong in plain words; **Show details** shows the full report
+  with **Copy details**. Reports also go to `logs/ai-gauge.log` in the data folder (**Open log
+  folder**). Tokens, keys and the home folder path are removed from every report.
+  `ai-gauge --check` prints the same report for anything that failed.
+- Network errors say whether the server could not be reached, timed out or failed otherwise,
+  with the underlying reason. API errors include the server's own message.
+
+### Changed
+- "Zaloguj w przeglądarce" is now **Sign in with Claude Code** / **Zaloguj przez Claude Code**,
+  and "Zaloguj się z ChatGPT" is **Sign in with Codex** / **Zaloguj przez Codex**.
+- "Wyloguj konto" is now **Disconnect**. It no longer signs the Codex CLI out when the sign-in
+  is shared with it, and never touches Claude Code's sign-in.
+- After HTTP 429 without a stated wait, Claude is asked again after 10 minutes instead of 15.
+
 ## 4.0.1 — 2026-11-28
 
 ### Fixed

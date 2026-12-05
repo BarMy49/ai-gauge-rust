@@ -80,12 +80,23 @@ The subscription trackers read usage through each provider's own command-line to
 
 | Tracker | CLI to install | Sign in once with |
 | --- | --- | --- |
-| ChatGPT / Codex | [Codex CLI](https://github.com/openai/codex) (`codex` on `PATH`) | `codex login` (or the app's own sign-in button) |
-| Claude Code / Claude | [Claude Code](https://docs.claude.com/en/docs/claude-code) | `claude`, then `/login` |
+| ChatGPT / Codex | [Codex CLI](https://github.com/openai/codex) (`codex` on `PATH`) | `codex login`, or **Sign in with Codex** in the app |
+| Claude Code / Claude | [Claude Code](https://code.claude.com/docs/en/setup) | `claude auth login`, or **Sign in with Claude Code** in the app |
 
-AI Gauge only reads these sign-ins (`~/.codex`, `~/.claude/.credentials.json`) and never changes them. If Claude Code's sign-in has expired, run `claude` briefly and refresh. Without Claude Code the app falls back to the browser sign-in, which claude.ai currently blocks for background reads.
+The sign-in buttons open a terminal window running that command, and the app notices the new sign-in by itself. AI Gauge reads these sign-ins (`~/.codex`, `~/.claude/.credentials.json`) and never writes Claude Code's file.
 
-To test every tracker from a terminal, run `ai-gauge --check`. It refreshes each service once and prints the readings or the error (no keys or tokens).
+How each tracker reads usage:
+
+- **Claude:** the access token from Claude Code's sign-in is sent to the same address Claude Code's `/usage` uses. That address answers HTTP 429 when asked often, so background reads ask at most every 5 minutes and wait as long as the server says after a 429; meanwhile the last reading is shown with its time and the reason. **Refresh** always asks again (at most once a minute). Claude Code's token runs out a few hours after Claude Code was last used. With **Renew the Claude Code sign-in automatically** on (the default), the app then runs `claude -p` once in the background with settings, tools and MCP switched off, which makes Claude Code renew its own sign-in; this sends one very short message to Claude Haiku.
+- **ChatGPT / Codex:** the app starts `codex app-server` (or the official helper downloaded from OpenAI's releases when the CLI is not installed) and asks it for the account and its rate limits. It uses the Codex CLI's own sign-in in `~/.codex`; a private sign-in made by AI Gauge before 4.1 is still used when it is the only one.
+
+When something fails, the service page says what happened and why, and **Show details** lists every step with the server's answer, ready to copy into a bug report. The same reports go to `logs/ai-gauge.log` in the app's data folder (**Open log folder**). Tokens and keys are never included.
+
+To test every tracker from a terminal, run `ai-gauge --check`. It refreshes each service once and prints the readings, plus the full report for anything that failed (no keys or tokens).
+
+### Languages
+
+The app is available in English and Polish and follows the system language by default; **Settings → Language** changes it. Texts live in flat JSON files ([`locales/en.json`](locales/en.json), [`locales/pl.json`](locales/pl.json)). To add a language without rebuilding, click **Open language folder**, copy `en.json.template` to e.g. `de.json`, translate the values (keep `{placeholders}`), and restart the app. A file with the name of a built-in language overrides single texts. Missing keys fall back to English. `--lang <code>` picks a language for one run.
 
 | Service | Required access |
 | --- | --- |
@@ -95,7 +106,7 @@ To test every tracker from a terminal, run `ai-gauge --check`. It refreshes each
 | Claude | Claude Code signed in on this computer (preferred), or browser sign-in to the usage panel |
 | Anthropic API | Organization admin API key for cost reports |
 
-If Claude Code is signed in on this computer (`claude`, then `/login`), Claude limits are read through its sign-in, which is read-only and never changed. claude.ai blocks background browser reads with a Cloudflare check, so the browser route is only a fallback. The fallback Claude sign-in opens an ordinary browser window without automation, so "Continue with Google" works. Under **Ustawienia**, a separate option shows how much of the reference amount is left for the DeepSeek balance and the OpenAI/Anthropic budgets.
+If Claude Code is signed in on this computer, Claude limits are read through its sign-in. claude.ai blocks background browser reads with a Cloudflare check, so the browser route is only a fallback. The fallback Claude sign-in opens an ordinary browser window without automation, so "Continue with Google" works. Under **Settings**, a separate option shows how much of the reference amount is left for the DeepSeek balance and the OpenAI/Anthropic budgets.
 
 Browser sign-in needs a system installation of Edge, Chrome, or Chromium; if the browser chosen in settings is not installed, any installed one is used. They use separate browser profiles; Flatpak browsers are not detected automatically. ChatGPT sign-in uses Codex CLI from `PATH`, or downloads the official authentication helper on demand. Initial download and sign-in require internet access. The app does not send generation prompts. Provider page changes can break browser integrations.
 

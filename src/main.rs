@@ -3,11 +3,14 @@ mod auth_client;
 mod browser;
 mod claude_code;
 mod codex;
+mod diag;
 mod engine;
+mod i18n;
 mod icon;
 mod model;
 mod providers;
 mod store;
+mod terminal;
 mod tray;
 mod ui;
 use anyhow::Result;
@@ -31,6 +34,20 @@ fn run() -> Result<()> {
     let store = Arc::new(store::Store::new(
         temp.as_ref().map(|p| p.path().to_path_buf()).or(root),
     )?);
+    for problem in i18n::load_folder(&store.root) {
+        diag::log(&store.root, &format!("Language file skipped: {problem}"));
+    }
+    if let Some(lang) = args.windows(2).find(|a| a[0] == "--lang") {
+        i18n::set(&lang[1]);
+    } else {
+        // Before settings load, so a settings error is shown in the right language.
+        let saved = std::fs::read(store.root.join("settings.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+            .and_then(|v| v["language"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        i18n::set(&saved);
+    }
     if args.iter().any(|a| a == "--check") {
         return check(store);
     }
@@ -61,8 +78,9 @@ fn run() -> Result<()> {
     ui::run(engine, hidden)?;
     Ok(())
 }
-/// `ai-gauge --check`: refresh every tracker once and print the result.
-/// Prints labels, percentages and errors only, never keys or tokens.
+/// `ai-gauge --check`: refresh every tracker once and print the result,
+/// with the full technical report for anything that failed. Prints labels,
+/// percentages and errors only, never keys or tokens.
 fn check(store: Arc<store::Store>) -> Result<()> {
     use std::io::Write;
     // The release build is a GUI program; show the report in the terminal
@@ -72,6 +90,7 @@ fn check(store: Arc<store::Store>) -> Result<()> {
         winapi::um::wincon::AttachConsole(winapi::um::wincon::ATTACH_PARENT_PROCESS);
     }
     let config = store.load()?;
+    let root = store.root.clone();
     let engine = engine::Engine::new(store, config.clone(), false);
     let mut out = std::io::stdout().lock();
     let mut failed = false;
@@ -82,19 +101,29 @@ fn check(store: Arc<store::Store>) -> Result<()> {
             _ => false,
         };
         if !cfg.enabled && !cli {
-            writeln!(out, "{}: pominięto (wyłączone)", s.name())?;
+            writeln!(out, "{}: {}", s.name(), tr!("check.skipped"))?;
             continue;
         }
-        match engine.read_now(s) {
-            Ok(rows) => {
+        let mut trace = diag::Trace::new();
+        match engine.read_now(s, &mut trace) {
+            Ok(reading) => {
                 writeln!(out, "{}: OK", s.name())?;
-                for m in rows {
+                for m in &reading.metrics {
                     writeln!(out, "  {}", m.line(config.interval, config.remaining()))?;
+                }
+                if let Some(note) = &reading.note {
+                    writeln!(out, "  ! {note}")?;
+                    let report = diag::report(s.name(), note, &trace, None);
+                    diag::log(&root, &report);
+                    writeln!(out, "{report}")?;
                 }
             }
             Err(e) => {
                 failed = true;
-                writeln!(out, "{}: BŁĄD {e:#}", s.name())?;
+                writeln!(out, "{}: {} {e}", s.name(), tr!("check.error"))?;
+                let report = diag::report(s.name(), &e.to_string(), &trace, Some(&e));
+                diag::log(&root, &report);
+                writeln!(out, "{report}")?;
             }
         }
     }
