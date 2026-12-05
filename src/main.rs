@@ -90,6 +90,7 @@ fn check(store: Arc<store::Store>) -> Result<()> {
         winapi::um::wincon::AttachConsole(winapi::um::wincon::ATTACH_PARENT_PROCESS);
     }
     let config = store.load()?;
+    let root = store.root.clone();
     let engine = engine::Engine::new(store, config.clone(), false);
     let mut out = std::io::stdout().lock();
     let mut failed = false;
@@ -112,17 +113,17 @@ fn check(store: Arc<store::Store>) -> Result<()> {
                 }
                 if let Some(note) = &reading.note {
                     writeln!(out, "  ! {note}")?;
-                    writeln!(out, "{}", diag::report(s.name(), note, &trace, None))?;
+                    let report = diag::report(s.name(), note, &trace, None);
+                    diag::log(&root, &report);
+                    writeln!(out, "{report}")?;
                 }
             }
             Err(e) => {
                 failed = true;
                 writeln!(out, "{}: {} {e}", s.name(), tr!("check.error"))?;
-                writeln!(
-                    out,
-                    "{}",
-                    diag::report(s.name(), &e.to_string(), &trace, Some(&e))
-                )?;
+                let report = diag::report(s.name(), &e.to_string(), &trace, Some(&e));
+                diag::log(&root, &report);
+                writeln!(out, "{report}")?;
             }
         }
     }
