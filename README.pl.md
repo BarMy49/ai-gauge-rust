@@ -113,6 +113,11 @@ Procent DeepSeek = `max(0, (kwota odniesienia − saldo) / kwota odniesienia × 
 i jest liczony tylko w wybranej walucie. Po doładowaniu można zmienić kwotę
 odniesienia. Bez dodatniej kwoty odniesienia/budżetu pokazujemy samą kwotę.
 
+Strona DeepSeek pokazuje też, czy teraz obowiązują ceny w szczycie, czy poza nim,
+oraz godziny szczytu w twojej strefie czasowej. Harmonogram jest odczytywany raz
+dziennie ze strony z cennikiem DeepSeek. OpenAI i Anthropic nie mają cen zależnych
+od pory dnia.
+
 ### Logowanie kont
 
 Bez Claude Code aplikacja otwiera dla Claude zainstalowany Edge, Chrome lub Chromium z **własnym profilem

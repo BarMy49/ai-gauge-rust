@@ -453,6 +453,10 @@ impl Engine {
         }
         let due = {
             let d = self.0.data.lock().unwrap();
+            // Peak hours are read only for people who track DeepSeek.
+            if d.config.services[&Service::Deepseek].enabled {
+                crate::peak::refresh_if_due(&self.0.store.root);
+            }
             Service::ALL
                 .into_iter()
                 .filter(|s| {
