@@ -3,7 +3,7 @@
 Every release on GitHub uses the section for its version from this file as its
 release notes. Add a section here before tagging a new version.
 
-## Unreleased
+## 4.0.3 — 2026-12-17
 
 ### Added
 - **DeepSeek peak and off-peak hours.** The DeepSeek page has a new card that says whether
