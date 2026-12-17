@@ -3,7 +3,7 @@ use crate::{
     engine::{Engine, LoginMethod, Snapshot},
     i18n,
     model::*,
-    tr,
+    peak, tr,
     tray::Tray,
 };
 use anyhow::Result;
@@ -127,6 +127,8 @@ fn render(app: &MainWindow, s: &Snapshot) {
                                     },
                                     m.label
                                 )
+                            } else if service == Service::Deepseek {
+                                format!("{} · {}", m.label, peak::view(chrono::Utc::now()).state)
                             } else {
                                 m.label.clone()
                             }
@@ -217,6 +219,18 @@ fn render(app: &MainWindow, s: &Snapshot) {
             })
             .collect::<Vec<_>>();
         app.set_quotas(ModelRc::new(VecModel::from(rows)));
+        // DeepSeek prices by time of day; OpenAI and Anthropic don't.
+        app.set_peak_shown(service == Service::Deepseek);
+        if service == Service::Deepseek {
+            let v = peak::view(chrono::Utc::now());
+            app.set_peak_now(v.peak);
+            app.set_peak_state(v.state.into());
+            app.set_peak_price(v.price.into());
+            app.set_peak_until(v.until.into());
+            app.set_peak_hours(v.hours.into());
+            app.set_peak_note(v.note.into());
+            app.set_peak_source(v.source.into());
+        }
     } else {
         app.set_page_title(tr!("nav.overview").into());
         app.set_page_subtitle(tr!("overview.subtitle").into());

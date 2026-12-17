@@ -316,6 +316,29 @@ component QuotaCard inherits Card {
     }
 }
 
+// Peak and off-peak pricing hours of a metered API, with what applies now.
+component PeakCard inherits Card {
+    in property<bool> peak;
+    in property<string> state;
+    in property<string> price;
+    in property<string> until;
+    in property<string> hours;
+    in property<string> note;
+    in property<string> source;
+    VerticalLayout { padding:20px; spacing:10px;
+        HorizontalLayout { spacing:12px;
+            Heading { text:L.t("peak.title"); horizontal-stretch:1; min-width:0px; }
+            VerticalLayout { alignment:start; Chip { text:root.state; tone: root.peak ? T.warning : T.success; accessible-role:text; accessible-label:root.state; } }
+        }
+        Body { text:root.price; }
+        if root.until!="": Hint { text:root.until; }
+        Rule {}
+        Body { text:root.hours; }
+        if root.note!="": Hint { text:root.note; }
+        if root.source!="": Hint { text:root.source; }
+    }
+}
+
 component CustomizeRow inherits Card {
     in property<ServiceTile> item;
     in property<int> count:5;
@@ -421,6 +444,14 @@ export component MainWindow inherits Window {
     in property<string> page-subtitle;
     in property<string> notice;
     in property<[QuotaItem]> quotas;
+    in property<bool> peak-shown;
+    in property<bool> peak-now;
+    in property<string> peak-state;
+    in property<string> peak-price;
+    in property<string> peak-until;
+    in property<string> peak-hours;
+    in property<string> peak-note;
+    in property<string> peak-source;
     in property<string> service-help;
     in property<bool> api-service;
     in property<string> account-label;
@@ -630,6 +661,8 @@ export component MainWindow inherits Window {
                                 subtitle: root.api-service ? L.t("service.no_limits_api") : L.t("service.no_limits_account");
                                 HorizontalLayout { alignment:start; Btn { text:L.t("service.open_account"); kind:"primary"; clicked => { root.settings-open=true; } } }
                             }
+                            if root.peak-shown: PeakCard { peak:root.peak-now; state:root.peak-state; price:root.peak-price; until:root.peak-until;
+                                hours:root.peak-hours; note:root.peak-note; source:root.peak-source; }
                         }
                         if root.settings-open: VerticalLayout { spacing:16px;
                             Section { title:L.t("service.connection"); subtitle:root.service-help;

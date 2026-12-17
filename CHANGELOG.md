@@ -3,6 +3,27 @@
 Every release on GitHub uses the section for its version from this file as its
 release notes. Add a section here before tagging a new version.
 
+## Unreleased
+
+### Added
+- **DeepSeek peak and off-peak hours.** The DeepSeek page has a new card that says whether
+  peak or off-peak prices apply right now, when that changes next (for example "Next change:
+  tomorrow 02:00 (in 9 h 13 min)"), and the peak hours of the week converted to your own time
+  zone, so `01:00–04:00 and 06:00–10:00 UTC` shows as `02:00–05:00, 07:00–11:00` in Poland in
+  winter. The DeepSeek tile on the overview shows "Peak hours now" or "Off-peak now" next to the
+  balance. DeepSeek charges twice the off-peak price at peak, Monday to Friday; weekends are
+  off-peak all day.
+- **The schedule updates itself.** While DeepSeek is monitored, the app reads DeepSeek's official
+  pricing page (`api-docs.deepseek.com/quick_start/pricing`) once a day and keeps the result in
+  `deepseek-peak.json`, so if DeepSeek moves its peak hours the app follows without a new
+  release. If the page can't be read, or no longer states the hours in a way the app
+  recognises, it keeps the last schedule it read (or the built-in one from December 2026) and
+  writes the reason to the log. The card says where its schedule came from and when it was
+  checked.
+- OpenAI and Anthropic API prices don't depend on the time of day, so they get no such card.
+- Known limit: Chinese public holidays are off-peak all day, but the app doesn't know their
+  dates, so on those days it may still say peak. The card says so.
+
 ## 4.0.2 — 2026-12-05
 
 ### Fixed

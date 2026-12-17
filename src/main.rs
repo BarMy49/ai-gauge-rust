@@ -8,6 +8,7 @@ mod engine;
 mod i18n;
 mod icon;
 mod model;
+mod peak;
 mod providers;
 mod store;
 mod terminal;
@@ -61,6 +62,9 @@ fn run() -> Result<()> {
             config.text_scale = value[1].parse().unwrap_or(100);
         }
         config.validate()?;
+    }
+    if !demo {
+        peak::load(&store.root);
     }
     let engine = engine::Engine::new(store, config, demo);
     if visual {
