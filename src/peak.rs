@@ -493,16 +493,159 @@ pub struct View {
     pub peak: bool,
     /// "Peak hours now" or "Off-peak now".
     pub state: String,
-    /// What that means for the price.
-    pub price: String,
     /// When it changes, in local time.
     pub until: String,
-    /// Peak hours in local time.
-    pub hours: String,
+    /// The price of every hour of the next days, in local time.
+    pub chart: Chart,
     /// Weekends and holidays.
     pub note: String,
     /// Where the schedule came from.
     pub source: String,
+}
+
+/// How many days the price chart covers, starting with today.
+pub const CHART_DAYS: i64 = 7;
+
+/// One hour of the price chart.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Bar {
+    /// Share of the chart's height: the cheapest hour 0.5, the dearest 1.
+    pub height: f32,
+    /// 0 for the cheapest hour, 1 for the dearest; sets the colour.
+    pub level: f32,
+    /// Start of the hour in local time, on every sixth hour.
+    pub tick: String,
+    /// The day's name, on the first hour of each day.
+    pub day: String,
+    /// What the hour costs, for the readout and screen readers.
+    pub label: String,
+}
+
+/// Hourly prices from local midnight today, for `CHART_DAYS` days.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chart {
+    pub bars: Vec<Bar>,
+    /// Hours from the start of the chart to now, minutes as a fraction.
+    pub now: f32,
+    /// Price at the top and at the middle of the chart, such as "2×" and "1×",
+    /// as multiples of the off-peak price.
+    pub top: String,
+    pub middle: String,
+}
+
+/// The hourly price chart. Each bar is one real hour from local midnight
+/// today, so a day when the clocks change has 23 or 25 bars. An hour that is
+/// only partly peak gets a height and colour in between.
+pub fn chart_of<Z: TimeZone>(s: &Schedule, now: DateTime<Utc>, local: &Z) -> Chart
+where
+    Z::Offset: std::fmt::Display,
+{
+    let today = now.with_timezone(local).date_naive();
+    let (Some(start), Some(end)) = (
+        local_midnight(local, today),
+        local_midnight(local, today + Span::days(CHART_DAYS)),
+    ) else {
+        return Chart::default();
+    };
+    // Prices are only known as multiples of the off-peak price. When the page
+    // doesn't say how much more peak costs, peak is still drawn higher.
+    let factor = s.factor.unwrap_or(2).max(1) as f32;
+    // (start, end, peak minutes, minutes) of every hour.
+    let mut hours = vec![];
+    let mut t = start;
+    while t < end {
+        let next = (t + Span::hours(1)).min(end);
+        let total = (next - t).num_minutes().max(1);
+        let peak = (0..total)
+            .filter(|&m| s.is_peak(t + Span::minutes(m)))
+            .count() as i64;
+        hours.push((t, next, peak, total));
+        t = next;
+    }
+    let cost = |peak: i64, total: i64| 1. + (factor - 1.) * peak as f32 / total as f32;
+    let (low, high) = hours
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(lo, hi), &(_, _, p, n)| {
+            (lo.min(cost(p, n)), hi.max(cost(p, n)))
+        });
+    let mut last_day = None;
+    let bars = hours
+        .iter()
+        .map(|&(from, to, peak, total)| {
+            let level = if high > low {
+                (cost(peak, total) - low) / (high - low)
+            } else {
+                0.
+            };
+            let l = from.with_timezone(local);
+            let date = l.date_naive();
+            let day_text = match (date - today).num_days() {
+                0 => tr!("peak.today"),
+                1 => tr!("peak.day_tomorrow"),
+                _ => format!(
+                    "{} {}",
+                    day_name(date.weekday().num_days_from_monday() as usize),
+                    date.format("%d.%m")
+                ),
+            };
+            let day = if last_day != Some(date) {
+                last_day = Some(date);
+                day_text.clone()
+            } else {
+                String::new()
+            };
+            let time = format!(
+                "{day_text} {}–{}",
+                l.format("%H:%M"),
+                to.with_timezone(local).format("%H:%M")
+            );
+            let label = match (peak, s.factor) {
+                (0, _) => tr!("peak.bar_off", time = time),
+                (p, _) if p < total => tr!("peak.bar_part", time = time, m = p),
+                (_, Some(n)) => tr!("peak.bar_peak", time = time, n = n),
+                (_, None) => tr!("peak.bar_peak_unknown", time = time),
+            };
+            Bar {
+                height: 0.5 + 0.5 * level,
+                level,
+                tick: if l.minute() == 0 && l.hour() % 6 == 0 {
+                    l.format("%H:%M").to_string()
+                } else {
+                    String::new()
+                },
+                day,
+                label,
+            }
+        })
+        .collect();
+    let done = hours.iter().take_while(|h| h.1 <= now).count() as f32;
+    let part = hours
+        .iter()
+        .find(|h| h.0 <= now && now < h.1)
+        .map(|h| (now - h.0).num_seconds() as f32 / (h.1 - h.0).num_seconds().max(1) as f32)
+        .unwrap_or(0.);
+    let multiple = |c: f32| {
+        if c.fract() == 0. {
+            format!("{c}×")
+        } else {
+            format!("{c:.1}×")
+        }
+    };
+    let known = s.factor.is_some();
+    Chart {
+        bars,
+        now: done + part,
+        top: if known && high > low {
+            multiple(high)
+        } else {
+            String::new()
+        },
+        middle: if known || high == low {
+            multiple(low)
+        } else {
+            String::new()
+        },
+    }
 }
 
 pub fn view(now: DateTime<Utc>) -> View {
@@ -524,17 +667,7 @@ where
             )
         })
         .unwrap_or_default();
-    let offset = now.with_timezone(local).format("%:z").to_string();
     let week = s.week_in(now, local);
-    let hours = tr!(
-        "peak.hours",
-        offset = if offset == "+00:00" {
-            String::new()
-        } else {
-            offset
-        },
-        list = week_text(&week)
-    );
     let weekend_free = week[5].is_empty() && week[6].is_empty();
     let mut note = vec![];
     if weekend_free {
@@ -550,14 +683,8 @@ where
         } else {
             "peak.now_off"
         }),
-        price: match (s.factor, peak) {
-            (Some(n), true) => tr!("peak.price_peak", n = n),
-            (Some(n), false) => tr!("peak.price_off", n = n),
-            (None, true) => tr!("peak.price_peak_unknown"),
-            (None, false) => tr!("peak.price_off_unknown"),
-        },
         until,
-        hours,
+        chart: chart_of(s, now, local),
         note: note.join(" "),
         source: match origin {
             Origin::Page(t) => tr!(
@@ -570,9 +697,6 @@ where
 }
 fn day_name(i: usize) -> String {
     tr!(["day.mon", "day.tue", "day.wed", "day.thu", "day.fri", "day.sat", "day.sun"][i % 7])
-}
-fn clock(m: u32) -> String {
-    format!("{:02}:{:02}", (m / 60) % 24, m % 60)
 }
 fn when<Z: TimeZone>(t: DateTime<Utc>, now: DateTime<Utc>, local: &Z) -> String
 where
@@ -603,60 +727,6 @@ fn left(d: Span) -> String {
     } else {
         tr!("peak.left_m", m = m.max(1))
     }
-}
-/// "Mon-Fri 02:00-05:00, 07:00-11:00": days with the same hours share a line.
-/// A stretch of minutes after midnight.
-type Stretch = (u32, u32);
-fn week_text(week: &[Vec<Stretch>; 7]) -> String {
-    let mut groups: Vec<(Vec<usize>, &[Stretch])> = vec![];
-    for (i, day) in week.iter().enumerate() {
-        if day.is_empty() {
-            continue;
-        }
-        match groups.iter_mut().find(|(_, h)| *h == day) {
-            Some((days, _)) => days.push(i),
-            None => groups.push((vec![i], day.as_slice())),
-        }
-    }
-    if groups.is_empty() {
-        return tr!("peak.never");
-    }
-    groups
-        .iter()
-        .map(|(days, hours)| {
-            let hours = hours
-                .iter()
-                .map(|&(a, b)| format!("{}-{}", clock(a), clock(b)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("{} {hours}", day_list(days))
-        })
-        .collect::<Vec<_>>()
-        .join("; ")
-}
-/// "Mon-Fri", "Mon, Wed", or "every day".
-fn day_list(days: &[usize]) -> String {
-    if days.len() == 7 {
-        return tr!("day.every");
-    }
-    let mut parts = vec![];
-    let mut i = 0;
-    while i < days.len() {
-        let mut j = i;
-        while j + 1 < days.len() && days[j + 1] == days[j] + 1 {
-            j += 1;
-        }
-        parts.push(if j - i >= 2 {
-            format!("{}-{}", day_name(days[i]), day_name(days[j]))
-        } else {
-            (i..=j)
-                .map(|k| day_name(days[k]))
-                .collect::<Vec<_>>()
-                .join(", ")
-        });
-        i = j + 1;
-    }
-    parts.join(", ")
 }
 
 #[cfg(test)]
@@ -743,10 +813,6 @@ mod tests {
         let week = s.week_in(now, &warsaw);
         assert_eq!(week[0], vec![(120, 300), (420, 660)]);
         assert!(week[5].is_empty() && week[6].is_empty());
-        assert_eq!(
-            week_text(&week),
-            format!("{}-{} 02:00-05:00, 07:00-11:00", day_name(0), day_name(4))
-        );
         // US Pacific: Monday 01:00 UTC is Sunday 17:00, so the week shifts.
         let la = FixedOffset::west_opt(8 * 3600).unwrap();
         let week = s.week_in(now, &la);
@@ -754,6 +820,65 @@ mod tests {
         assert_eq!(week[0], vec![(0, 120), (1020, 1200), (1320, 1440)]);
         assert_eq!(week[4], vec![(0, 120)]);
         assert!(week[5].is_empty());
+    }
+    #[test]
+    fn chart_of_the_coming_days() {
+        let s = Schedule::deepseek_builtin();
+        let warsaw = FixedOffset::east_opt(3600).unwrap();
+        // Thursday 17 December 2026, 13:30 in Warsaw.
+        let c = chart_of(&s, utc("2026-12-17T12:30:00Z"), &warsaw);
+        assert_eq!(c.bars.len(), 24 * 7);
+        assert_eq!(c.now, 13.5);
+        assert_eq!((c.top.as_str(), c.middle.as_str()), ("2×", "1×"));
+        // Peak is 02:00-05:00 and 07:00-11:00 in Warsaw on weekdays.
+        let peak: Vec<_> = (0..24).filter(|&h| c.bars[h].level == 1.).collect();
+        assert_eq!(peak, vec![2, 3, 4, 7, 8, 9, 10]);
+        // Cheapest at half the height, dearest at full height.
+        assert_eq!(c.bars[0].height, 0.5);
+        assert_eq!(c.bars[2].height, 1.);
+        assert_eq!(
+            c.bars[2].label,
+            tr!(
+                "peak.bar_peak",
+                time = format!("{} 02:00–03:00", tr!("peak.today")),
+                n = 2
+            )
+        );
+        assert_eq!(c.bars[0].day, tr!("peak.today"));
+        assert_eq!(c.bars[24].day, tr!("peak.day_tomorrow"));
+        assert_eq!(c.bars[48].day, format!("{} 19.12", day_name(5)));
+        assert!(c.bars[1].day.is_empty());
+        assert_eq!(c.bars[6].tick, "06:00");
+        assert!(c.bars[7].tick.is_empty());
+        // Saturday and Sunday are off-peak all day.
+        assert!(c.bars[48..96].iter().all(|b| b.level == 0.));
+        // Half-hour time zones split an hour between the two prices.
+        let india = FixedOffset::east_opt(5 * 3600 + 1800).unwrap();
+        let c = chart_of(&s, utc("2026-12-17T12:00:00Z"), &india);
+        // 01:00 UTC is 06:30 in India: the 06:00 hour is half peak.
+        assert_eq!(c.bars[6].level, 0.5);
+        assert_eq!(c.bars[6].height, 0.75);
+        assert_eq!(
+            c.bars[6].label,
+            tr!(
+                "peak.bar_part",
+                time = format!("{} 06:00–07:00", tr!("peak.today")),
+                m = 30
+            )
+        );
+    }
+    #[test]
+    fn chart_without_a_known_factor_or_peak() {
+        let mut s = Schedule::deepseek_builtin();
+        s.factor = None;
+        let utc0 = FixedOffset::east_opt(0).unwrap();
+        let c = chart_of(&s, utc("2026-12-17T12:00:00Z"), &utc0);
+        assert_eq!((c.top.as_str(), c.middle.as_str()), ("", ""));
+        assert_eq!(c.bars[1].level, 1.);
+        s.days = [false; 7];
+        let c = chart_of(&s, utc("2026-12-17T12:00:00Z"), &utc0);
+        assert!(c.bars.iter().all(|b| b.height == 0.5));
+        assert_eq!(c.middle, "1×");
     }
     #[test]
     fn view_reads_naturally() {
@@ -770,7 +895,7 @@ mod tests {
                 left = tr!("peak.left_h", h = 2)
             )
         );
-        assert!(v.hours.contains("+01:00"));
+        assert_eq!(v.chart.bars.len(), 24 * CHART_DAYS as usize);
         let v = view_of(&s, &Origin::BuiltIn, utc("2026-12-18T12:00:00Z"), &warsaw);
         assert!(!v.peak);
         assert!(v.until.contains("02:00"));

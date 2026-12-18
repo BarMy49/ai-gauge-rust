@@ -225,9 +225,23 @@ fn render(app: &MainWindow, s: &Snapshot) {
             let v = peak::view(chrono::Utc::now());
             app.set_peak_now(v.peak);
             app.set_peak_state(v.state.into());
-            app.set_peak_price(v.price.into());
             app.set_peak_until(v.until.into());
-            app.set_peak_hours(v.hours.into());
+            let bars = v
+                .chart
+                .bars
+                .into_iter()
+                .map(|b| PeakBar {
+                    height: b.height,
+                    level: b.level,
+                    tick: b.tick.into(),
+                    day: b.day.into(),
+                    label: b.label.into(),
+                })
+                .collect::<Vec<_>>();
+            app.set_peak_bars(ModelRc::new(VecModel::from(bars)));
+            app.set_peak_now_at(v.chart.now);
+            app.set_peak_top(v.chart.top.into());
+            app.set_peak_middle(v.chart.middle.into());
             app.set_peak_note(v.note.into());
             app.set_peak_source(v.source.into());
         }

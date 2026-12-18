@@ -13,6 +13,7 @@ export global L {
 }
 
 export struct ServiceTile { id:string, name:string, value:string, detail:string, status:string, problem:bool, progress:float, known:bool, online:bool, visible:bool, position:int }
+export struct PeakBar { height:float, level:float, tick:string, day:string, label:string }
 export struct QuotaItem { id:string, title:string, value:string, percentage:string, reset:string, source:string, progress:float, known:bool, current:bool, pinned:bool }
 
 // Design tokens. Colors follow the app icon (mint on deep navy) and switch with the theme.
@@ -316,25 +317,113 @@ component QuotaCard inherits Card {
     }
 }
 
+// Hourly price chart of a metered API for the next days, scrolled sideways.
+// The cheapest hours reach half the height and the dearest the full height,
+// so the small price difference still shows; cheaper is green, dearer red.
+component PeakChart inherits Rectangle {
+    in property<[PeakBar]> bars;
+    // Hours from the first bar to now.
+    in property<float> now;
+    in property<string> top;
+    in property<string> middle;
+    private property<length> step: 0.75rem;
+    private property<length> gap: 2px;
+    private property<length> plot: 9rem;
+    private property<length> axis: 2.75rem;
+    private property<length> below: 2.75rem;
+    private property<length> bar-room: 14px;
+    private property<int> hovered: ta.has-hover ? floor(ta.mouse-x / root.step) : -1;
+    private property<int> now-index: floor(root.now);
+    out property<string> readout: root.hovered >= 0 && root.hovered < root.bars.length ? root.bars[root.hovered].label :
+        root.now-index >= 0 && root.now-index < root.bars.length ? root.bars[root.now-index].label : "";
+    private property<bool> placed;
+    height: root.plot + root.below + root.bar-room;
+    vertical-stretch:0;
+    function place() {
+        if !root.placed && root.bars.length > 0 && sv.visible-width > 0 {
+            root.placed = true;
+            // Start a few hours before now, so what comes next is in view.
+            sv.content-x = -clamp((root.now - 3) * root.step, 0, max(0px, sv.content-width - sv.visible-width));
+        }
+    }
+    init => { root.place(); }
+    changed bars => { root.place(); }
+    // Y axis: the price at the top and at half the height, as multiples of
+    // the off-peak price. It stays put while the bars scroll.
+    Rectangle { x:0; y:0; width:root.axis; height:root.plot;
+        if root.top!="": Text { x:0; width:root.axis - 8px; y:-self.height/2 + 1px; text:root.top; color:T.muted; font-size:0.75rem; horizontal-alignment:right; accessible-role:none; }
+        if root.middle!="": Text { x:0; width:root.axis - 8px; y:root.plot/2 - self.height/2; text:root.middle; color:T.muted; font-size:0.75rem; horizontal-alignment:right; accessible-role:none; }
+    }
+    sv := ScrollView {
+        x:root.axis; y:0; width:root.width - root.axis; height:root.height;
+        content-width:root.bars.length * root.step; content-height:self.height;
+        vertical-scrollbar-policy:always-off;
+        mouse-drag-pan-enabled:true;
+        accessible-role:list;
+        accessible-label:L.t("peak.chart_label");
+        changed visible-width => { root.place(); }
+        // Guide lines at full and half height.
+        Rectangle { x:0; y:0; width:parent.width; height:1px; background:T.line; }
+        Rectangle { x:0; y:root.plot/2; width:parent.width; height:1px; background:T.line; }
+        Rectangle { x:0; y:root.plot; width:parent.width; height:1px; background:T.line-strong; }
+        for bar[i] in root.bars: Rectangle {
+            x:i * root.step; y:0; width:root.step; height:root.plot + root.below;
+            accessible-role:list-item;
+            accessible-label:bar.label;
+            if i==root.hovered: Rectangle { x:0; y:0; width:parent.width; height:root.plot; background:T.hover; border-radius:3px; }
+            // Day boundary.
+            if bar.day!="" && i>0: Rectangle { x:0; y:0; width:1px; height:root.plot + root.below; background:T.line-strong; }
+            Rectangle {
+                x:root.gap/2; width:root.step - root.gap;
+                height:root.plot * bar.height; y:root.plot - self.height;
+                border-top-left-radius:3px; border-top-right-radius:3px;
+                background:T.danger.mix(T.success, bar.level);
+                opacity: root.hovered<0 || i==root.hovered ? 1 : 0.7;
+            }
+            if bar.tick!="": Text { x:2px; y:root.plot + 4px; text:bar.tick; color:T.muted; font-size:0.75rem; accessible-role:none; }
+            if bar.day!="": Text { x:4px; y:root.plot + 1.375rem; text:bar.day; color:T.text; font-size:0.8125rem; font-weight:600; accessible-role:none; }
+        }
+        // Now: a line through the plot at the current minute.
+        if root.now>=0 && root.now<root.bars.length: Rectangle {
+            x:root.now * root.step - 1px; y:-2px; width:2px; height:root.plot + 2px; background:T.text; border-radius:1px;
+        }
+        ta := TouchArea { x:0; y:0; width:parent.width; height:root.plot; }
+    }
+}
+
 // Peak and off-peak pricing hours of a metered API, with what applies now.
 component PeakCard inherits Card {
     in property<bool> peak;
     in property<string> state;
-    in property<string> price;
     in property<string> until;
-    in property<string> hours;
+    in property<[PeakBar]> bars;
+    in property<float> now;
+    in property<string> top;
+    in property<string> middle;
     in property<string> note;
     in property<string> source;
     VerticalLayout { padding:20px; spacing:10px;
         HorizontalLayout { spacing:12px;
-            Heading { text:L.t("peak.title"); horizontal-stretch:1; min-width:0px; }
-            VerticalLayout { alignment:start; Chip { text:root.state; tone: root.peak ? T.warning : T.success; accessible-role:text; accessible-label:root.state; } }
+            VerticalLayout { spacing:2px; horizontal-stretch:1; min-width:0px;
+                Heading { text:L.t("peak.title"); }
+                if root.until!="": Hint { text:root.until; }
+            }
+            VerticalLayout { alignment:start; Chip { text:root.state; tone: root.peak ? T.danger : T.success; accessible-role:text; accessible-label:root.state; } }
         }
-        Body { text:root.price; }
-        if root.until!="": Hint { text:root.until; }
-        Rule {}
-        Body { text:root.hours; }
-        if root.note!="": Hint { text:root.note; }
+        Hint { text:L.t("peak.chart_hint"); }
+        HorizontalLayout { spacing:16px;
+            Body { text:chart.readout; horizontal-stretch:1; min-width:0px; font-weight:600; vertical-alignment:center; }
+            HorizontalLayout { spacing:6px; horizontal-stretch:0;
+                VerticalLayout { alignment:center; Rectangle { width:10px; height:10px; border-radius:2px; background:T.success; } }
+                Hint { text:L.t("peak.legend_off"); vertical-alignment:center; wrap:no-wrap; }
+            }
+            HorizontalLayout { spacing:6px; horizontal-stretch:0;
+                VerticalLayout { alignment:center; Rectangle { width:10px; height:10px; border-radius:2px; background:T.danger; } }
+                Hint { text:L.t("peak.legend_peak"); vertical-alignment:center; wrap:no-wrap; }
+            }
+        }
+        chart := PeakChart { bars:root.bars; now:root.now; top:root.top; middle:root.middle; }
+        if root.note!="": Body { text:root.note; }
         if root.source!="": Hint { text:root.source; }
     }
 }
@@ -447,9 +536,11 @@ export component MainWindow inherits Window {
     in property<bool> peak-shown;
     in property<bool> peak-now;
     in property<string> peak-state;
-    in property<string> peak-price;
     in property<string> peak-until;
-    in property<string> peak-hours;
+    in property<[PeakBar]> peak-bars;
+    in property<float> peak-now-at;
+    in property<string> peak-top;
+    in property<string> peak-middle;
     in property<string> peak-note;
     in property<string> peak-source;
     in property<string> service-help;
@@ -652,6 +743,9 @@ export component MainWindow inherits Window {
                             }
                         }
                         if !root.settings-open: VerticalLayout { spacing:16px;
+                            if root.peak-shown: PeakCard { peak:root.peak-now; state:root.peak-state; until:root.peak-until;
+                                bars:root.peak-bars; now:root.peak-now-at; top:root.peak-top; middle:root.peak-middle;
+                                note:root.peak-note; source:root.peak-source; }
                             for r in ceil(root.quotas.length / root.cols): HorizontalLayout { spacing:16px;
                                 QuotaCard { item:root.quotas[r*root.cols]; horizontal-stretch:1; min-width:14rem; preferred-width:0px; pin => { root.pin-requested(self.item.id); } }
                                 if root.cols==2 && r*2+1 < root.quotas.length: QuotaCard { item:root.quotas[r*2+1]; horizontal-stretch:1; min-width:14rem; preferred-width:0px; pin => { root.pin-requested(self.item.id); } }
@@ -661,8 +755,6 @@ export component MainWindow inherits Window {
                                 subtitle: root.api-service ? L.t("service.no_limits_api") : L.t("service.no_limits_account");
                                 HorizontalLayout { alignment:start; Btn { text:L.t("service.open_account"); kind:"primary"; clicked => { root.settings-open=true; } } }
                             }
-                            if root.peak-shown: PeakCard { peak:root.peak-now; state:root.peak-state; price:root.peak-price; until:root.peak-until;
-                                hours:root.peak-hours; note:root.peak-note; source:root.peak-source; }
                         }
                         if root.settings-open: VerticalLayout { spacing:16px;
                             Section { title:L.t("service.connection"); subtitle:root.service-help;
