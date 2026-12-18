@@ -3,6 +3,30 @@
 Every release on GitHub uses the section for its version from this file as its
 release notes. Add a section here before tagging a new version.
 
+## 4.0.4 — 2026-12-18
+
+### Changed
+- **DeepSeek prices by the hour, as a chart.** The DeepSeek page now opens with a panel that
+  shows the price of every hour of the next 7 days as a bar chart, in your own time zone,
+  starting today. Off-peak hours are green bars and peak hours are red bars. Because peak only
+  costs twice as much, the cheapest hours reach half the chart's height and the dearest reach
+  the full height, with `1×` and `2×` (of the off-peak price) marked on the left, so the
+  difference is easy to see at a glance.
+- The chart scrolls sideways: drag it, or use the scroll bar under it, to see later days. It
+  opens a few hours before the current time, and a dark line marks the current minute. Each
+  day starts with a line and its name (Today, Tomorrow, then for example "Sat 19.12"), and the
+  hours are labelled every 6 hours.
+- Above the chart, one line says what the hour under the mouse costs, for example
+  "Today 10:00–11:00: peak price, 2× the off-peak price". Without the mouse on the chart it
+  describes the current hour. In time zones that are a half hour off UTC, an hour that is only
+  partly peak gets a bar in between and says for how many minutes peak prices apply.
+- The panel's heading still says whether peak or off-peak prices apply now ("Peak hours now"
+  is now red to match the chart) and when that changes next. The note that weekends and Chinese
+  public holidays are off-peak all day is under the chart, followed by where the schedule
+  came from.
+- The old "Peak and off-peak hours" card at the bottom of the DeepSeek page is gone, together
+  with its text list of peak hours, which the chart replaces.
+
 ## 4.0.3 — 2026-12-17
 
 ### Added
